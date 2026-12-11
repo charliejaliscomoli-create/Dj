@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Famous DJ</string>
+    <string name="notification_listener_label">Famous DJ - Sesiones Musicales</string>
+    <string name="brand_title">FAMOUS DJ</string>
+    <string name="brand_subtitle">Tu DJ personal inteligente</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_voice_dj">DJ por voz</string>
+    <string name="nav_search">Buscar</string>
+    <string name="nav_player">Reproductor</string>
+    <string name="nav_library">Biblioteca</string>
+    <string name="action_speak">Hablar con Famous DJ</string>
+    <string name="action_stop_listening">Cancelar escucha</string>
+    <string name="action_stop_speaking">Silenciar DJ</string>
+    <string name="mic_permission_rationale">Famous DJ necesita acceso al micrófono para escuchar tus comandos de voz solo cuando tú lo actives.</string>
+    <string name="mic_permission_grant">Permitir micrófono</string>
+    <string name="notification_access_title">Acceso a sesión multimedia</string>
+    <string name="notification_access_desc">Autoriza el acceso a notificaciones multimedia para leer la canción actual y controlar reproducción directamente cuando la app externa lo permita.</string>
+    <string name="notification_access_button">Autorizar en Ajustes</string>
+</resources>

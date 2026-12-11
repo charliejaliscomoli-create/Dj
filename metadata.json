@@ -1,0 +1,6 @@
+{
+  "name": "Famous DJ",
+  "description": "DJ personal inteligente controlado por voz con Gemini e integración modular con reproductores musicales en Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

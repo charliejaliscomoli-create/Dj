@@ -1,0 +1,228 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasValidTimestamps(data) {
+      return data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId == userId &&
+             data.defaultPlayerPackage is string && data.defaultPlayerPackage.size() <= 150 &&
+             data.djEnergyLevel is string && data.djEnergyLevel.size() >= 1 && data.djEnergyLevel.size() <= 30 &&
+             data.djActiveSessionMood is string && data.djActiveSessionMood.size() >= 1 && data.djActiveSessionMood.size() <= 80 &&
+             data.memoryEnabled is bool &&
+             data.djExplainRecommendations is bool &&
+             data.djAvoidRepeats is bool &&
+             hasValidTimestamps(data);
+    }
+
+    function isValidFavoriteArtist(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.genreHint is string && data.genreHint.size() <= 80 &&
+             hasValidTimestamps(data);
+    }
+
+    function isValidFavoriteGenre(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.eraHint is string && data.eraHint.size() <= 80 &&
+             hasValidTimestamps(data);
+    }
+
+    function isValidFavoriteTrack(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.artist is string && data.artist.size() <= 120 &&
+             data.albumOrEra is string && data.albumOrEra.size() <= 120 &&
+             data.searchQuery is string && data.searchQuery.size() >= 1 && data.searchQuery.size() <= 240 &&
+             hasValidTimestamps(data);
+    }
+
+    function isValidPreferredPlaylist(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+             data.moodOrGenre is string && data.moodOrGenre.size() <= 100 &&
+             data.searchQuery is string && data.searchQuery.size() >= 1 && data.searchQuery.size() <= 240 &&
+             data.preferredPlatform is string && data.preferredPlatform.size() <= 80 &&
+             hasValidTimestamps(data);
+    }
+
+    function isValidRequestHistoryItem(data, userId) {
+      return data.userId == userId &&
+             data.userPrompt is string && data.userPrompt.size() >= 1 && data.userPrompt.size() <= 500 &&
+             data.djReply is string && data.djReply.size() <= 800 &&
+             data.resolvedQuery is string && data.resolvedQuery.size() <= 240 &&
+             data.targetAppName is string && data.targetAppName.size() <= 100 &&
+             data.actionStatusLabel is string && data.actionStatusLabel.size() <= 60 &&
+             data.genreTag is string && data.genreTag.size() <= 80 &&
+             hasValidTimestamps(data);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'defaultPlayerPackage', 'djEnergyLevel',
+                         'djActiveSessionMood', 'memoryEnabled',
+                         'djExplainRecommendations', 'djAvoidRepeats',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'defaultPlayerPackage', 'djEnergyLevel',
+                         'djActiveSessionMood', 'memoryEnabled',
+                         'djExplainRecommendations', 'djAvoidRepeats',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'defaultPlayerPackage', 'djEnergyLevel', 'djActiveSessionMood',
+                         'memoryEnabled', 'djExplainRecommendations', 'djAvoidRepeats', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /favorite_artists/{artistId} {
+        allow get: if isOwner(userId) && isValidId(artistId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(artistId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'genreHint', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'genreHint', 'createdAt', 'updatedAt']) &&
+                         isValidFavoriteArtist(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(artistId) &&
+                         isValidFavoriteArtist(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'genreHint', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(artistId);
+      }
+
+      match /favorite_genres/{genreId} {
+        allow get: if isOwner(userId) && isValidId(genreId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(genreId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'eraHint', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'eraHint', 'createdAt', 'updatedAt']) &&
+                         isValidFavoriteGenre(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(genreId) &&
+                         isValidFavoriteGenre(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'eraHint', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(genreId);
+      }
+
+      match /favorite_tracks/{trackId} {
+        allow get: if isOwner(userId) && isValidId(trackId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(trackId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'artist', 'albumOrEra', 'searchQuery', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'artist', 'albumOrEra', 'searchQuery', 'createdAt', 'updatedAt']) &&
+                         isValidFavoriteTrack(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(trackId) &&
+                         isValidFavoriteTrack(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artist', 'albumOrEra', 'searchQuery', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(trackId);
+      }
+
+      match /preferred_playlists/{playlistId} {
+        allow get: if isOwner(userId) && isValidId(playlistId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'moodOrGenre', 'searchQuery', 'preferredPlatform', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'moodOrGenre', 'searchQuery', 'preferredPlatform', 'createdAt', 'updatedAt']) &&
+                         isValidPreferredPlaylist(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         isValidPreferredPlaylist(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'moodOrGenre', 'searchQuery', 'preferredPlatform', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(playlistId);
+      }
+
+      match /request_history/{historyId} {
+        allow get: if isOwner(userId) && isValidId(historyId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(historyId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'userPrompt', 'djReply', 'resolvedQuery',
+                           'targetAppName', 'actionStatusLabel', 'genreTag',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'userPrompt', 'djReply', 'resolvedQuery',
+                           'targetAppName', 'actionStatusLabel', 'genreTag',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidRequestHistoryItem(incoming(), userId);
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(historyId);
+      }
+    }
+  }
+}

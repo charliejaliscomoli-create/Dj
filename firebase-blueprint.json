@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User DJ preferences and profile settings synced across devices",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "defaultPlayerPackage": { "type": "string", "description": "Preferred Android music player package name" },
+        "djEnergyLevel": { "type": "string", "description": "Preferred DJ energy level" },
+        "djActiveSessionMood": { "type": "string", "description": "Current or default DJ session mood" },
+        "memoryEnabled": { "type": "boolean", "description": "Whether musical memory recording is enabled" },
+        "djExplainRecommendations": { "type": "boolean", "description": "Whether DJ explains track choices" },
+        "djAvoidRepeats": { "type": "boolean", "description": "Whether DJ avoids repeating recent songs" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())" }
+      },
+      "required": [
+        "userId",
+        "defaultPlayerPackage",
+        "djEnergyLevel",
+        "djActiveSessionMood",
+        "memoryEnabled",
+        "djExplainRecommendations",
+        "djAvoidRepeats",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FavoriteArtist": {
+      "title": "FavoriteArtist",
+      "description": "A user's favorite music artist or band",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "genreHint": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "genreHint", "createdAt", "updatedAt"]
+    },
+    "FavoriteGenre": {
+      "title": "FavoriteGenre",
+      "description": "A user's favorite music genre or era",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "eraHint": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "eraHint", "createdAt", "updatedAt"]
+    },
+    "FavoriteTrack": {
+      "title": "FavoriteTrack",
+      "description": "A user's favorite song",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "albumOrEra": { "type": "string" },
+        "searchQuery": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "artist", "albumOrEra", "searchQuery", "createdAt", "updatedAt"]
+    },
+    "PreferredPlaylist": {
+      "title": "PreferredPlaylist",
+      "description": "A user's preferred playlist or DJ mix",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "moodOrGenre": { "type": "string" },
+        "searchQuery": { "type": "string" },
+        "preferredPlatform": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "moodOrGenre", "searchQuery", "preferredPlatform", "createdAt", "updatedAt"]
+    },
+    "RequestHistoryItem": {
+      "title": "RequestHistoryItem",
+      "description": "A historical voice or search request handled by Famous DJ",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userPrompt": { "type": "string" },
+        "djReply": { "type": "string" },
+        "resolvedQuery": { "type": "string" },
+        "targetAppName": { "type": "string" },
+        "actionStatusLabel": { "type": "string" },
+        "genreTag": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "userPrompt",
+        "djReply",
+        "resolvedQuery",
+        "targetAppName",
+        "actionStatusLabel",
+        "genreTag",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user DJ profile and synced preferences"
+    },
+    "/users/{userId}/favorite_artists/{artistId}": {
+      "schema": { "$ref": "#/entities/FavoriteArtist" },
+      "description": "User favorite artists collection"
+    },
+    "/users/{userId}/favorite_genres/{genreId}": {
+      "schema": { "$ref": "#/entities/FavoriteGenre" },
+      "description": "User favorite genres collection"
+    },
+    "/users/{userId}/favorite_tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/FavoriteTrack" },
+      "description": "User favorite tracks collection"
+    },
+    "/users/{userId}/preferred_playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/PreferredPlaylist" },
+      "description": "User preferred playlists collection"
+    },
+    "/users/{userId}/request_history/{historyId}": {
+      "schema": { "$ref": "#/entities/RequestHistoryItem" },
+      "description": "User DJ voice/search request history collection"
+    }
+  }
+}
