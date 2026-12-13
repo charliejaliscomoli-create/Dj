@@ -6,11 +6,9 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.ai.DjAssistantOutcome
 import com.example.ai.DjCandidateOption
-import com.example.ai.DjConversationContext
-import com.example.ai.DjIntentType
-import com.example.ai.GeminiAssistant
+import com.example.audio.EqPreset
+import com.example.audio.EqualizerUiState
 import com.example.data.FamousDatabase
 import com.example.data.FavoriteArtistEntity
 import com.example.data.FavoriteGenreEntity
@@ -20,29 +18,28 @@ import com.example.data.MusicMemory
 import com.example.data.MusicMemorySnapshot
 import com.example.data.PreferredPlaylistEntity
 import com.example.data.RequestHistoryEntity
-import com.example.data.UserPreferences
 import com.example.data.UserSettingsState
 import com.example.music.ActionReport
 import com.example.music.ActionStatus
 import com.example.music.CurrentPlaybackState
 import com.example.music.DjSessionPreset
 import com.example.music.InstalledMusicApp
-import com.example.music.MusicAppManager
-import com.example.music.MusicPlatform
-import com.example.music.MusicSearchEngine
 import com.example.music.MusicSearchRequest
-import com.example.music.PlaybackController
-import com.example.music.PlaylistManager
-import com.example.voice.VoiceEngine
+import com.example.service.AbrilDjService
+import com.example.service.AbrilEngineCoordinator
+import com.example.voice.AbrilWakeParser
 import com.example.voice.VoiceListeningState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -50,10 +47,10 @@ import java.util.Calendar
 private const val TAG = "FamousDjVM"
 
 enum class DjAssistantStatus(val label: String) {
-    READY("Listo para escuchar"),
-    LISTENING("Escuchando tu voz..."),
+    READY("Abril lista"),
+    LISTENING("Abril escuchando..."),
     THINKING("Pensando con Gemini..."),
-    SPEAKING("Hablando..."),
+    SPEAKING("Abril hablando..."),
     ERROR("Atención requerida")
 }
 
@@ -68,7 +65,7 @@ data class DjChatMessage(
 )
 
 data class FamousDjUiState(
-    val greeting: String = "Hola, soy Famous DJ",
+    val greeting: String = "Hola, soy Abril",
     val userEmail: String = "",
     val userDisplayName: String = "",
     val djStatus: DjAssistantStatus = DjAssistantStatus.READY,
@@ -84,6 +81,9 @@ data class FamousDjUiState(
     val activeCandidates: List<DjCandidateOption> = emptyList(),
     val lastDjReason: String = "",
     val settings: UserSettingsState = UserSettingsState(),
+    val eqState: EqualizerUiState = EqualizerUiState(),
+    val isNotificationPanelActive: Boolean = false,
+    val isAbrilBackgroundListening: Boolean = false,
     val memory: MusicMemorySnapshot = MusicMemorySnapshot(),
     val sessionPresets: List<DjSessionPreset> = emptyList(),
     val hasMicPermission: Boolean = false,
@@ -91,7 +91,8 @@ data class FamousDjUiState(
     val isSpeechAvailable: Boolean = true,
     val isAiBusy: Boolean = false,
     val aiErrorMessage: String? = null,
-    val cloudSyncError: String? = null
+    val cloudSyncError: String? = null,
+    val sleepTimerRemainingSec: Int? = null
 )
 
 class FamousDjViewModel(
@@ -102,32 +103,25 @@ class FamousDjViewModel(
     private val userDisplayName: String = ""
 ) : ViewModel() {
 
-    private val userPreferences = UserPreferences(appContext)
+    private val coordinator = AbrilEngineCoordinator.getInstance(appContext)
+    private val userPreferences = coordinator.userPreferences
     private val database = FamousDatabase.getInstance(appContext)
     private val localMemory = MusicMemory(database)
-    private val musicAppManager = MusicAppManager(appContext)
-    private val musicSearchEngine = MusicSearchEngine(musicAppManager)
-    private val playbackController = PlaybackController(appContext)
-    private val playlistManager = PlaylistManager()
-    private val geminiAssistant = GeminiAssistant()
-    private val voiceEngine = VoiceEngine(appContext)
+    private val musicAppManager = coordinator.musicAppManager
+    private val musicSearchEngine = coordinator.musicSearchEngine
+    private val playbackController = coordinator.playbackController
+    private val playlistManager = coordinator.playlistManager
+    private val geminiAssistant = coordinator.geminiAssistant
+    private val voiceEngine = coordinator.voiceEngine
+    private val equalizerEngine = coordinator.equalizerEngine
 
-    private val _installedApps = MutableStateFlow<List<InstalledMusicApp>>(emptyList())
-    private val _lastActionReport = MutableStateFlow<ActionReport?>(null)
-    private val _chatMessages = MutableStateFlow<List<DjChatMessage>>(emptyList())
-    private val _activeCandidates = MutableStateFlow<List<DjCandidateOption>>(emptyList())
-    private val _lastDjReason = MutableStateFlow("")
     private val _hasMicPermission = MutableStateFlow(checkMicPermission())
     private val _hasNotificationAccess = MutableStateFlow(playbackController.hasNotificationListenerPermission())
-    private val _isAiBusy = MutableStateFlow(false)
-    private val _aiErrorMessage = MutableStateFlow<String?>(null)
     private val _cloudSyncError = MutableStateFlow<String?>(null)
+    private val _sleepTimerRemainingSec = MutableStateFlow<Int?>(null)
+    private var sleepTimerJob: Job? = null
 
-    private val settingsStateFlow = userPreferences.settingsFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = UserSettingsState()
-    )
+    private val settingsStateFlow = coordinator.settingsFlow
 
     private fun <T> Flow<T>.safeCloudStream(fallback: T): Flow<T> = catch { error ->
         val firestoreError = generateSequence(error) { it.cause }
@@ -213,7 +207,7 @@ class FamousDjViewModel(
         voiceEngine.state,
         voiceEngine.partialTranscript,
         voiceEngine.audioLevel,
-        _installedApps,
+        coordinator.installedApps,
         playbackController.playbackState
     ) { vState, partial, level, apps, playback ->
         listOf(vState, partial, level, apps, playback)
@@ -221,10 +215,10 @@ class FamousDjViewModel(
 
     private val corePart2 = combine(
         playbackController.volumePercent,
-        _lastActionReport,
-        _chatMessages,
-        _activeCandidates,
-        _lastDjReason
+        coordinator.lastActionReport,
+        coordinator.chatMessages,
+        coordinator.activeCandidates,
+        coordinator.lastDjReason
     ) { vol, action, msgs, cands, reason ->
         listOf(vol, action, msgs, cands, reason)
     }
@@ -234,11 +228,21 @@ class FamousDjViewModel(
         cloudMemoryFlow,
         _hasMicPermission,
         _hasNotificationAccess,
-        _isAiBusy,
-        _aiErrorMessage,
+        coordinator.isAiBusy,
+        coordinator.aiErrorMessage,
         _cloudSyncError
     ) { array ->
         array
+    }
+
+    private val corePart4 = combine(
+        voiceEngine.voiceError,
+        _sleepTimerRemainingSec,
+        equalizerEngine.state,
+        coordinator.abrilServiceRunning,
+        voiceEngine.isStandbyListening
+    ) { voiceErr, timerSec, eq, serviceRunning, standby ->
+        listOf(voiceErr, timerSec, eq, serviceRunning, standby)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -246,8 +250,8 @@ class FamousDjViewModel(
         corePart1,
         corePart2,
         corePart3,
-        voiceEngine.voiceError
-    ) { p1, p2, p3, voiceErr ->
+        corePart4
+    ) { p1, p2, p3, p4 ->
         val vState = p1[0] as VoiceListeningState
         val partial = p1[1] as String
         val level = p1[2] as Float
@@ -267,6 +271,12 @@ class FamousDjViewModel(
         val aiBusy = p3[4] as Boolean
         val aiError = p3[5] as String?
         val cloudError = p3[6] as String?
+
+        val voiceErr = p4[0] as String?
+        val timerSec = p4[1] as Int?
+        val eq = p4[2] as EqualizerUiState
+        val serviceRunning = p4[3] as Boolean
+        val standby = p4[4] as Boolean
 
         val selectedApp = apps.firstOrNull { it.packageName == settings.defaultPlayerPackage }
             ?: apps.firstOrNull { it.isInstalled }
@@ -298,6 +308,9 @@ class FamousDjViewModel(
             activeCandidates = cands,
             lastDjReason = reason,
             settings = settings,
+            eqState = eq,
+            isNotificationPanelActive = serviceRunning && (settings.notificationPanelEnabled || settings.backgroundWakeAbrilEnabled),
+            isAbrilBackgroundListening = serviceRunning && settings.backgroundWakeAbrilEnabled && micGranted && (standby || vState == VoiceListeningState.LISTENING),
             memory = memory,
             sessionPresets = playlistManager.djSessionPresets,
             hasMicPermission = micGranted,
@@ -305,7 +318,8 @@ class FamousDjViewModel(
             isSpeechAvailable = voiceEngine.isSpeechRecognitionAvailable,
             isAiBusy = aiBusy,
             aiErrorMessage = aiError ?: voiceErr,
-            cloudSyncError = cloudError
+            cloudSyncError = cloudError,
+            sleepTimerRemainingSec = timerSec
         )
     }.stateIn(
         scope = viewModelScope,
@@ -320,8 +334,42 @@ class FamousDjViewModel(
     init {
         refreshSystemState()
         viewModelScope.launch {
-            userPreferences.settingsFlow.collect { settings ->
-                voiceEngine.setSpeechRate(settings.voiceSpeechRate)
+            cloudMemoryFlow.collect { snapshot ->
+                coordinator.updateMemorySnapshot(snapshot)
+            }
+        }
+        viewModelScope.launch {
+            coordinator.memoryEvents.collect { evt ->
+                val snapshot = cloudMemoryFlow.value
+                if (evt.detectedFavoriteArtist.isNotBlank() &&
+                    snapshot.artists.none { it.name.equals(evt.detectedFavoriteArtist, ignoreCase = true) }
+                ) {
+                    handleMutationResult(
+                        firestoreRepository.addFavoriteArtist(evt.detectedFavoriteArtist, evt.genreTag)
+                    )
+                }
+                if (evt.detectedFavoriteGenre.isNotBlank() &&
+                    snapshot.genres.none { it.name.equals(evt.detectedFavoriteGenre, ignoreCase = true) }
+                ) {
+                    handleMutationResult(
+                        firestoreRepository.addFavoriteGenre(evt.detectedFavoriteGenre, evt.decadeOrEra)
+                    )
+                }
+                handleMutationResult(
+                    firestoreRepository.recordRequest(
+                        userPrompt = evt.userPrompt,
+                        djReply = evt.djReply,
+                        resolvedQuery = evt.resolvedQuery,
+                        targetAppName = evt.targetAppName,
+                        actionStatusLabel = evt.actionStatusLabel,
+                        genreTag = evt.genreTag
+                    )
+                )
+            }
+        }
+        viewModelScope.launch {
+            coordinator.profileCloudSyncRequested.collect { settings ->
+                handleMutationResult(firestoreRepository.syncUserProfile(settings))
             }
         }
         viewModelScope.launch {
@@ -340,27 +388,31 @@ class FamousDjViewModel(
                     }
                 }
         }
-        _chatMessages.value = listOf(
-            DjChatMessage(
-                isUser = false,
-                text = "¿Qué vamos a escuchar hoy? Pídeme un artista, una rola por su letra, una época o inicia una sesión DJ."
-            )
-        )
+        viewModelScope.launch {
+            val s = runCatching { userPreferences.settingsFlow.first() }.getOrDefault(UserSettingsState())
+            if ((s.notificationPanelEnabled || s.backgroundWakeAbrilEnabled) && !coordinator.abrilServiceRunning.value) {
+                AbrilDjService.syncWithPreferences(
+                    appContext,
+                    notificationPanelEnabled = s.notificationPanelEnabled,
+                    backgroundWakeAbrilEnabled = s.backgroundWakeAbrilEnabled
+                )
+            }
+        }
     }
 
     fun refreshSystemState() {
-        _installedApps.value = musicAppManager.detectCompatibleApps()
+        coordinator.refreshAppsAndSession()
         _hasMicPermission.value = checkMicPermission()
         _hasNotificationAccess.value = playbackController.hasNotificationListenerPermission()
-        playbackController.refreshActiveSession()
     }
 
     fun onMicPermissionResult(granted: Boolean) {
         _hasMicPermission.value = granted
         if (!granted) {
-            _aiErrorMessage.value = "Permiso de micrófono denegado. Puedes otorgarlo en Ajustes o escribir tus comandos."
+            coordinator.aiErrorMessage.value =
+                "Permiso de micrófono denegado. Puedes otorgarlo en Ajustes o escribir tus comandos."
         } else {
-            _aiErrorMessage.value = null
+            coordinator.aiErrorMessage.value = null
             voiceEngine.clearError()
         }
     }
@@ -368,13 +420,25 @@ class FamousDjViewModel(
     fun startVoiceCommand(allowContinuousLoop: Boolean = true) {
         if (!checkMicPermission()) {
             _hasMicPermission.value = false
-            _aiErrorMessage.value = "Se requiere permiso de micrófono para usar el control por voz."
+            coordinator.aiErrorMessage.value = "Se requiere permiso de micrófono para hablar con Abril."
             return
         }
-        _aiErrorMessage.value = null
+        coordinator.aiErrorMessage.value = null
         voiceEngine.clearError()
         voiceEngine.startListening(languageTag = settingsStateFlow.value.voiceLanguageTag) { transcript ->
-            processUserPrompt(transcript, fromVoice = true, allowContinuousLoop = allowContinuousLoop)
+            val parsedWake = AbrilWakeParser.extractWakeCommand(transcript)
+            if (parsedWake.wakeDetected && parsedWake.wakeOnly) {
+                val reply = "¡Dime! ¿Qué música o ambiente te pongo?"
+                coordinator.appendMessage(DjChatMessage(isUser = false, text = reply))
+                speakIfEnabled(reply, continueLoop = allowContinuousLoop)
+            } else {
+                val effectivePrompt = if (parsedWake.wakeDetected && parsedWake.commandText.isNotBlank()) {
+                    parsedWake.commandText
+                } else {
+                    transcript
+                }
+                processUserPrompt(effectivePrompt, fromVoice = true, allowContinuousLoop = allowContinuousLoop)
+            }
         }
     }
 
@@ -389,13 +453,22 @@ class FamousDjViewModel(
     fun sendTextPrompt(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
-        processUserPrompt(clean, fromVoice = false, allowContinuousLoop = false)
+        val parsedWake = AbrilWakeParser.extractWakeCommand(clean)
+        val effectivePrompt = if (parsedWake.wakeDetected && parsedWake.commandText.isNotBlank()) {
+            parsedWake.commandText
+        } else {
+            clean
+        }
+        processUserPrompt(effectivePrompt, fromVoice = false, allowContinuousLoop = false)
     }
 
     fun launchDjSessionPreset(preset: DjSessionPreset) {
         viewModelScope.launch {
             userPreferences.setDjActiveSessionMood(preset.title)
             syncProfileToCloud()
+            if (settingsStateFlow.value.eqEnabled && settingsStateFlow.value.eqAiAutoEnabled) {
+                coordinator.tuneEqualizerForCurrentOrMood(explicitHint = preset.genreOrEra, announce = false)
+            }
         }
         processUserPrompt(preset.promptToDj, fromVoice = false, allowContinuousLoop = false)
     }
@@ -421,7 +494,7 @@ class FamousDjViewModel(
                     "Autoriza el acceso a sesiones multimedia para detectar qué canción está sonando."
                 }
             )
-            _lastActionReport.value = report
+            coordinator.lastActionReport.value = report
             speakIfEnabled(report.message, continueLoop = false)
             return
         }
@@ -432,206 +505,138 @@ class FamousDjViewModel(
         )
     }
 
+    fun requestGenreBridge(targetGenre: String) {
+        val cleanTarget = targetGenre.trim()
+        if (cleanTarget.isBlank()) return
+        val current = uiState.value.playbackState
+        val currentMood = settingsStateFlow.value.djActiveSessionMood
+        val origin = if (current.hasTrackInfo) {
+            "\"${current.title}\" de ${current.artist} ($currentMood)"
+        } else {
+            currentMood
+        }
+        viewModelScope.launch {
+            userPreferences.setDjActiveSessionMood(cleanTarget)
+            syncProfileToCloud()
+            if (settingsStateFlow.value.eqEnabled && settingsStateFlow.value.eqAiAutoEnabled) {
+                coordinator.tuneEqualizerForCurrentOrMood(explicitHint = cleanTarget, announce = false)
+            }
+        }
+        processUserPrompt(
+            "Haz un puente musical gradual desde $origin hacia $cleanTarget. Propón 3 o 4 canciones en transición progresiva y explica por qué conectan.",
+            fromVoice = false,
+            allowContinuousLoop = false
+        )
+    }
+
+    fun requestCuratedSetlist() {
+        val mood = settingsStateFlow.value.djActiveSessionMood
+        val energy = settingsStateFlow.value.djEnergyLevel
+        processUserPrompt(
+            "Arma un setlist progresivo de 4 canciones para mi sesión \"$mood\" con energía $energy, evitando repetir canciones recientes y explicando brevemente el orden.",
+            fromVoice = false,
+            allowContinuousLoop = false
+        )
+    }
+
+    fun requestCurrentTrackStory() {
+        val current = uiState.value.playbackState
+        val prompt = if (current.hasTrackInfo) {
+            "Dame un dato curioso o historia breve en máximo 2 oraciones sobre \"${current.title}\" de ${current.artist}, sin abrir ningún reproductor."
+        } else {
+            val lastArtist = cloudMemoryFlow.value.artists.firstOrNull()?.name
+            if (!lastArtist.isNullOrBlank()) {
+                "Cuéntame un dato curioso musical breve en máximo 2 oraciones sobre $lastArtist, sin abrir ningún reproductor."
+            } else {
+                "Compárteme una recomendación o dato breve de cultura musical mexicana, sin abrir ningún reproductor."
+            }
+        }
+        processUserPrompt(prompt, fromVoice = false, allowContinuousLoop = false)
+    }
+
+    fun queryCurrentTrackQuick() {
+        playbackController.refreshActiveSession()
+        val pb = playbackController.playbackState.value
+        val report = if (!pb.hasSessionAccess) {
+            ActionReport(
+                status = ActionStatus.PENDING_AUTHORIZATION,
+                message = "Autoriza acceso multimedia para detectar qué canción suena en tu reproductor."
+            )
+        } else if (pb.hasTrackInfo) {
+            ActionReport(
+                status = ActionStatus.EXECUTED,
+                message = "Suena \"${pb.title}\" de ${pb.artist.ifBlank { "artista desconocido" }} en ${pb.appName}.",
+                targetAppName = pb.appName
+            )
+        } else {
+            ActionReport(
+                status = ActionStatus.NOT_SUPPORTED,
+                message = "No detecté reproducción activa en este momento."
+            )
+        }
+        coordinator.lastActionReport.value = report
+        speakIfEnabled(report.message, continueLoop = false)
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        sleepTimerJob?.cancel()
+        if (minutes <= 0) {
+            _sleepTimerRemainingSec.value = null
+            return
+        }
+        val totalSeconds = minutes * 60
+        _sleepTimerRemainingSec.value = totalSeconds
+        coordinator.lastActionReport.value = ActionReport(
+            status = ActionStatus.EXECUTED,
+            message = "Temporizador de cabina programado por $minutes min."
+        )
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalSeconds
+            while (remaining > 0) {
+                delay(1_000L)
+                remaining -= 1
+                _sleepTimerRemainingSec.value = remaining
+            }
+            _sleepTimerRemainingSec.value = null
+            val pauseReport = playbackController.pause()
+            coordinator.lastActionReport.value = ActionReport(
+                status = pauseReport.status,
+                message = "Temporizador finalizado: se envió pausa al reproductor."
+            )
+            speakIfEnabled("Tiempo de sesión terminado. Pausando la música.", continueLoop = false)
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerRemainingSec.value = null
+        coordinator.lastActionReport.value = ActionReport(
+            status = ActionStatus.EXECUTED,
+            message = "Temporizador de cabina cancelado."
+        )
+    }
+
+    fun dismissErrorBanner() {
+        coordinator.aiErrorMessage.value = null
+        _cloudSyncError.value = null
+        voiceEngine.clearError()
+    }
+
     private fun processUserPrompt(
         userText: String,
         fromVoice: Boolean,
         allowContinuousLoop: Boolean
     ) {
         viewModelScope.launch {
-            _isAiBusy.value = true
-            _aiErrorMessage.value = null
-            voiceEngine.setProcessing()
-
-            appendMessage(DjChatMessage(isUser = true, text = userText))
-
-            val settings = settingsStateFlow.value
-            val memory = cloudMemoryFlow.value
-            val apps = _installedApps.value.ifEmpty {
-                musicAppManager.detectCompatibleApps().also { _installedApps.value = it }
-            }
-            val selectedApp = apps.firstOrNull { it.packageName == settings.defaultPlayerPackage }
-                ?: apps.firstOrNull { it.isInstalled }
-                ?: apps.firstOrNull()
-
-            val context = DjConversationContext(
-                selectedAppName = selectedApp?.displayName ?: "YouTube Music",
-                availableAppsSummary = apps.joinToString("; ") {
-                    "${it.displayName} (${if (it.isInstalled) "instalada" else "no instalada"})"
-                },
-                currentTrackSummary = playbackController.playbackState.value.summaryForAi(),
-                activeSessionMood = settings.djActiveSessionMood,
-                favoriteArtists = memory.artists.map { it.name },
-                favoriteGenres = memory.genres.map { it.name },
-                recentRequests = memory.history.take(10).map { it.resolvedQuery.ifBlank { it.userPrompt } },
-                avoidRepeats = settings.djAvoidRepeats,
-                explainRecommendations = settings.djExplainRecommendations,
-                djEnergyLevel = settings.djEnergyLevel
-            )
-
-            when (val outcome = geminiAssistant.interpretUserMessage(userText, context)) {
-                is DjAssistantOutcome.Error -> {
-                    _isAiBusy.value = false
-                    _aiErrorMessage.value = outcome.message
-                    voiceEngine.setIdle()
-                    appendMessage(
-                        DjChatMessage(
-                            isUser = false,
-                            text = outcome.message,
-                            isError = true
-                        )
-                    )
-                }
-
-                is DjAssistantOutcome.Success -> {
-                    val parsed = outcome.parsed
-                    _isAiBusy.value = false
-                    _lastDjReason.value = parsed.djReason
-
-                    var targetApp = selectedApp
-                    val requestedPlatform = when (parsed.targetPlatform) {
-                        "YOUTUBE_MUSIC" -> MusicPlatform.YOUTUBE_MUSIC
-                        "SPOTIFY" -> MusicPlatform.SPOTIFY
-                        "BEATCHORD" -> MusicPlatform.BEATCHORD
-                        else -> null
-                    }
-                    if (requestedPlatform != null) {
-                        val matched = apps.firstOrNull { it.platform == requestedPlatform }
-                        if (matched != null) {
-                            targetApp = matched
-                            userPreferences.setDefaultPlayerPackage(matched.packageName)
-                            syncProfileToCloud()
-                        }
-                    }
-
-                    var actionReport: ActionReport? = null
-                    var resolvedQuery = parsed.searchQuery
-
-                    when (parsed.intentType) {
-                        DjIntentType.SWITCH_PLAYER -> {
-                            actionReport = if (targetApp != null) {
-                                if (parsed.searchQuery.isNotBlank()) {
-                                    musicSearchEngine.executeSearch(
-                                        musicSearchEngine.buildSearchRequest(parsed, userText),
-                                        targetApp
-                                    )
-                                } else if (targetApp.isInstalled) {
-                                    musicAppManager.openApp(targetApp)
-                                } else {
-                                    ActionReport(
-                                        status = ActionStatus.NOT_SUPPORTED,
-                                        message = "${targetApp.displayName} seleccionado como destino, pero no está instalado en este teléfono.",
-                                        targetAppName = targetApp.displayName
-                                    )
-                                }
-                            } else {
-                                ActionReport(
-                                    status = ActionStatus.NOT_SUPPORTED,
-                                    message = "No se encontró el reproductor solicitado."
-                                )
-                            }
-                        }
-
-                        DjIntentType.PLAYBACK_CONTROL, DjIntentType.VOLUME_CONTROL -> {
-                            actionReport = executePlaybackAction(parsed.playbackAction)
-                        }
-
-                        DjIntentType.QUERY_CURRENT_TRACK -> {
-                            playbackController.refreshActiveSession()
-                            val pb = playbackController.playbackState.value
-                            actionReport = if (!pb.hasSessionAccess) {
-                                ActionReport(
-                                    status = ActionStatus.PENDING_AUTHORIZATION,
-                                    message = "Necesito autorización de acceso a notificaciones multimedia para leer qué canción suena."
-                                )
-                            } else if (pb.hasTrackInfo) {
-                                ActionReport(
-                                    status = ActionStatus.EXECUTED,
-                                    message = "Suena \"${pb.title}\" de ${pb.artist.ifBlank { "artista desconocido" }} en ${pb.appName}.",
-                                    targetAppName = pb.appName
-                                )
-                            } else {
-                                ActionReport(
-                                    status = ActionStatus.NOT_SUPPORTED,
-                                    message = "No detecté ninguna canción activa en tus reproductores en este momento."
-                                )
-                            }
-                        }
-
-                        DjIntentType.ASK_CLARIFICATION, DjIntentType.CONVERSATION -> {
-                            actionReport = null
-                        }
-
-                        DjIntentType.PLAY_SEARCH, DjIntentType.DJ_SESSION, DjIntentType.SIMILAR_TRACKS -> {
-                            if (parsed.needsDisambiguation && parsed.candidates.size > 1) {
-                                actionReport = null
-                            } else if (targetApp != null) {
-                                val req = musicSearchEngine.buildSearchRequest(parsed, userText)
-                                resolvedQuery = req.query
-                                if (req.query.isNotBlank()) {
-                                    actionReport = musicSearchEngine.executeSearch(req, targetApp)
-                                    userPreferences.setLastUsedPlayerPackage(targetApp.packageName)
-                                }
-                            }
-                        }
-                    }
-
-                    if (parsed.mood.isNotBlank() && parsed.intentType == DjIntentType.DJ_SESSION) {
-                        userPreferences.setDjActiveSessionMood(parsed.mood)
-                        syncProfileToCloud()
-                    }
-
-                    if (settings.memoryEnabled) {
-                        if (parsed.detectedFavoriteArtist.isNotBlank()) {
-                            handleMutationResult(
-                                firestoreRepository.addFavoriteArtist(parsed.detectedFavoriteArtist, parsed.genre)
-                            )
-                        }
-                        if (parsed.detectedFavoriteGenre.isNotBlank()) {
-                            handleMutationResult(
-                                firestoreRepository.addFavoriteGenre(parsed.detectedFavoriteGenre, parsed.decadeOrEra)
-                            )
-                        }
-                        handleMutationResult(
-                            firestoreRepository.recordRequest(
-                                userPrompt = userText,
-                                djReply = parsed.assistantReply,
-                                resolvedQuery = resolvedQuery,
-                                targetAppName = targetApp?.displayName ?: "Famous DJ",
-                                actionStatusLabel = actionReport?.status?.labelEs ?: "Conversación",
-                                genreTag = parsed.genre.ifBlank { parsed.mood }
-                            )
-                        )
-                    }
-
-                    _activeCandidates.value = parsed.candidates
-                    if (actionReport != null) {
-                        _lastActionReport.value = actionReport
-                    }
-
-                    val spokenText = if (parsed.intentType == DjIntentType.QUERY_CURRENT_TRACK && actionReport != null) {
-                        actionReport.message
-                    } else {
-                        parsed.assistantReply
-                    }
-
-                    appendMessage(
-                        DjChatMessage(
-                            isUser = false,
-                            text = spokenText,
-                            djReason = parsed.djReason,
-                            candidates = parsed.candidates,
-                            actionReport = actionReport
-                        )
-                    )
-
-                    val shouldContinue = fromVoice &&
-                        allowContinuousLoop &&
-                        settings.continuousConversationEnabled &&
-                        (parsed.intentType == DjIntentType.ASK_CLARIFICATION ||
-                            parsed.needsDisambiguation ||
-                            parsed.intentType == DjIntentType.CONVERSATION)
-
-                    speakIfEnabled(spokenText, continueLoop = shouldContinue)
+            coordinator.processPrompt(
+                userText = userText,
+                fromVoice = fromVoice,
+                allowContinuousLoop = allowContinuousLoop,
+                memorySnapshot = cloudMemoryFlow.value
+            ) { shouldContinue ->
+                if (shouldContinue && checkMicPermission()) {
+                    startVoiceCommand(allowContinuousLoop = true)
                 }
             }
         }
@@ -650,7 +655,7 @@ class FamousDjViewModel(
             ),
             targetApp
         )
-        _lastActionReport.value = report
+        coordinator.lastActionReport.value = report
         viewModelScope.launch {
             if (settingsStateFlow.value.memoryEnabled) {
                 userPreferences.setLastUsedPlayerPackage(targetApp.packageName)
@@ -666,7 +671,7 @@ class FamousDjViewModel(
                 )
             }
         }
-        appendMessage(
+        coordinator.appendMessage(
             DjChatMessage(
                 isUser = false,
                 text = report.message,
@@ -682,7 +687,7 @@ class FamousDjViewModel(
             MusicSearchRequest(query = query),
             targetApp
         )
-        _lastActionReport.value = report
+        coordinator.lastActionReport.value = report
         viewModelScope.launch {
             if (settingsStateFlow.value.memoryEnabled) {
                 userPreferences.setLastUsedPlayerPackage(targetApp.packageName)
@@ -704,7 +709,7 @@ class FamousDjViewModel(
         viewModelScope.launch {
             userPreferences.setDefaultPlayerPackage(app.packageName)
             syncProfileToCloud()
-            _lastActionReport.value = ActionReport(
+            coordinator.lastActionReport.value = ActionReport(
                 status = ActionStatus.EXECUTED,
                 message = "${app.displayName} seleccionado como reproductor predeterminado.",
                 targetAppName = app.displayName
@@ -713,44 +718,138 @@ class FamousDjViewModel(
     }
 
     fun openExternalApp(app: InstalledMusicApp) {
-        val report = musicAppManager.openApp(app)
-        _lastActionReport.value = report
+        coordinator.lastActionReport.value = musicAppManager.openApp(app)
     }
 
     fun togglePlayPause() {
-        _lastActionReport.value = playbackController.togglePlayPause()
+        coordinator.lastActionReport.value = playbackController.togglePlayPause()
     }
 
     fun skipNext() {
-        _lastActionReport.value = playbackController.skipToNext()
+        coordinator.lastActionReport.value = playbackController.skipToNext()
     }
 
     fun skipPrevious() {
-        _lastActionReport.value = playbackController.skipToPrevious()
+        coordinator.lastActionReport.value = playbackController.skipToPrevious()
     }
 
     fun volumeUp() {
-        _lastActionReport.value = playbackController.volumeUp()
+        coordinator.lastActionReport.value = playbackController.volumeUp()
     }
 
     fun volumeDown() {
-        _lastActionReport.value = playbackController.volumeDown()
+        coordinator.lastActionReport.value = playbackController.volumeDown()
     }
 
     fun openNotificationListenerSettings() {
-        _lastActionReport.value = playbackController.openNotificationListenerSettings()
+        coordinator.lastActionReport.value = playbackController.openNotificationListenerSettings()
     }
 
-    private fun executePlaybackAction(action: String): ActionReport {
-        return when (action.uppercase()) {
-            "PLAY", "RESUME" -> playbackController.play()
-            "PAUSE" -> playbackController.pause()
-            "NEXT" -> playbackController.skipToNext()
-            "PREVIOUS" -> playbackController.skipToPrevious()
-            "VOLUME_UP" -> playbackController.volumeUp()
-            "VOLUME_DOWN" -> playbackController.volumeDown()
-            else -> playbackController.togglePlayPause()
+    fun onNotificationPermissionDenied() = viewModelScope.launch {
+        userPreferences.setNotificationPanelEnabled(false)
+        userPreferences.setBackgroundWakeAbrilEnabled(false)
+        AbrilDjService.syncWithPreferences(
+            context = appContext,
+            notificationPanelEnabled = false,
+            backgroundWakeAbrilEnabled = false
+        )
+        coordinator.aiErrorMessage.value =
+            "Permiso de notificaciones requerido para mostrar el panel de control de Abril."
+    }
+
+    // Notification control panel & background Abril wake-word service controls
+    fun setNotificationPanelEnabled(enabled: Boolean) = viewModelScope.launch {
+        userPreferences.setNotificationPanelEnabled(enabled)
+        val bgWake = if (!enabled) false else settingsStateFlow.value.backgroundWakeAbrilEnabled
+        if (!enabled) {
+            userPreferences.setBackgroundWakeAbrilEnabled(false)
         }
+        AbrilDjService.syncWithPreferences(
+            context = appContext,
+            notificationPanelEnabled = enabled,
+            backgroundWakeAbrilEnabled = bgWake
+        )
+        coordinator.lastActionReport.value = ActionReport(
+            status = ActionStatus.EXECUTED,
+            message = if (enabled) {
+                "Panel de control de Abril activado en las notificaciones."
+            } else {
+                "Panel de notificaciones de Abril desactivado."
+            },
+            targetAppName = "Notificaciones"
+        )
+    }
+
+    fun setBackgroundWakeAbrilEnabled(enabled: Boolean) = viewModelScope.launch {
+        if (enabled && !checkMicPermission()) {
+            coordinator.aiErrorMessage.value =
+                "Otorga el permiso de micrófono para que Abril pueda escucharte en segundo plano o con pantalla apagada."
+            return@launch
+        }
+        val currentPanel = settingsStateFlow.value.notificationPanelEnabled
+        val nextPanel = if (enabled) true else currentPanel
+        if (enabled && !currentPanel) {
+            userPreferences.setNotificationPanelEnabled(true)
+        }
+        userPreferences.setBackgroundWakeAbrilEnabled(enabled)
+        AbrilDjService.syncWithPreferences(
+            context = appContext,
+            notificationPanelEnabled = nextPanel,
+            backgroundWakeAbrilEnabled = enabled
+        )
+        coordinator.lastActionReport.value = ActionReport(
+            status = ActionStatus.EXECUTED,
+            message = if (enabled) {
+                "Modo Abril activo: di \"Abril...\" aunque uses otras apps o con la pantalla apagada."
+            } else {
+                "Escucha continua de \"Abril\" desactivada."
+            },
+            targetAppName = "Abril Segundo Plano"
+        )
+        if (enabled) {
+            speakIfEnabled("Modo segundo plano listo. Solo di Abril cuando necesites música.", continueLoop = false)
+        }
+    }
+
+    // AI Equalizer controls
+    fun setEqEnabled(enabled: Boolean) = viewModelScope.launch {
+        userPreferences.setEqEnabled(enabled)
+        equalizerEngine.setEnabled(enabled)
+    }
+
+    fun setEqAiAutoEnabled(enabled: Boolean) = viewModelScope.launch {
+        userPreferences.setEqAiAutoEnabled(enabled)
+        equalizerEngine.setAiAutoMode(enabled)
+        if (enabled) {
+            coordinator.tuneEqualizerForCurrentOrMood(announce = false)
+        }
+    }
+
+    fun setEqBandDb(bandIndex: Int, levelDb: Float) {
+        equalizerEngine.setBandLevelDb(bandIndex, levelDb)
+    }
+
+    fun setEqBassBoost(percent: Int) {
+        equalizerEngine.setBassBoost(percent)
+    }
+
+    fun setEqVirtualizer(percent: Int) {
+        equalizerEngine.setVirtualizer(percent)
+    }
+
+    fun applyEqPreset(preset: EqPreset) = viewModelScope.launch {
+        userPreferences.setEqEnabled(true)
+        equalizerEngine.applyPreset(preset)
+        coordinator.lastActionReport.value = ActionReport(
+            status = ActionStatus.EXECUTED,
+            message = "Ecualizador ajustado: ${preset.name}.",
+            targetAppName = "Ecualizador IA"
+        )
+    }
+
+    fun tuneEqWithAiNow() = viewModelScope.launch {
+        userPreferences.setEqEnabled(true)
+        coordinator.tuneEqualizerForCurrentOrMood(announce = false)
     }
 
     private fun speakIfEnabled(text: String, continueLoop: Boolean) {
@@ -764,17 +863,13 @@ class FamousDjViewModel(
         }
     }
 
-    private fun appendMessage(message: DjChatMessage) {
-        _chatMessages.value = (_chatMessages.value + message).takeLast(40)
-    }
-
     fun clearChatConversation() {
         geminiAssistant.clearConversationContext()
-        _activeCandidates.value = emptyList()
-        _chatMessages.value = listOf(
+        coordinator.activeCandidates.value = emptyList()
+        coordinator.chatMessages.value = listOf(
             DjChatMessage(
                 isUser = false,
-                text = "Conversación reiniciada. ¿Qué música ponemos ahora?"
+                text = "Conversación reiniciada. Soy Abril, ¿qué música ponemos ahora?"
             )
         )
     }
@@ -885,11 +980,68 @@ class FamousDjViewModel(
     fun saveCurrentTrackAsFavorite() {
         val pb = uiState.value.playbackState
         if (!pb.hasTrackInfo) return
+        val duplicate = cloudMemoryFlow.value.tracks.any {
+            it.title.equals(pb.title.trim(), ignoreCase = true) &&
+                it.artist.equals(pb.artist.trim(), ignoreCase = true)
+        }
+        if (duplicate) {
+            coordinator.lastActionReport.value = ActionReport(
+                status = ActionStatus.EXECUTED,
+                message = "\"${pb.title}\" ya está en tus Favoritos."
+            )
+            return
+        }
         addFavoriteTrack(pb.title, pb.artist, pb.album)
-        _lastActionReport.value = ActionReport(
+        coordinator.lastActionReport.value = ActionReport(
             status = ActionStatus.EXECUTED,
             message = "\"${pb.title}\" guardada en Favoritos en la nube."
         )
+    }
+
+    fun saveCandidateAsFavorite(candidate: DjCandidateOption) {
+        val cleanTitle = candidate.title.trim()
+        if (cleanTitle.isEmpty()) return
+        val duplicate = cloudMemoryFlow.value.tracks.any {
+            it.title.equals(cleanTitle, ignoreCase = true) &&
+                it.artist.equals(candidate.artist.trim(), ignoreCase = true)
+        }
+        if (duplicate) {
+            coordinator.lastActionReport.value = ActionReport(
+                status = ActionStatus.EXECUTED,
+                message = "\"$cleanTitle\" ya está en tus Favoritos."
+            )
+            return
+        }
+        addFavoriteTrack(cleanTitle, candidate.artist, candidate.eraOrAlbum)
+        coordinator.lastActionReport.value = ActionReport(
+            status = ActionStatus.EXECUTED,
+            message = "\"$cleanTitle\" añadida a tus canciones favoritas."
+        )
+    }
+
+    fun saveActiveCandidatesAsPlaylist() {
+        val candidates = coordinator.activeCandidates.value
+        if (candidates.isEmpty()) return
+        val mood = settingsStateFlow.value.djActiveSessionMood.ifBlank { "Setlist Abril" }
+        val firstCandidate = candidates.first()
+        val playlistName = "Mix $mood"
+        val query = candidates.take(3).joinToString(" ") {
+            it.searchQuery.ifBlank { "${it.title} ${it.artist}".trim() }
+        }.take(240)
+        viewModelScope.launch {
+            handleMutationResult(
+                firestoreRepository.addPreferredPlaylist(
+                    name = playlistName,
+                    moodOrGenre = firstCandidate.artist.ifBlank { mood },
+                    searchQuery = query,
+                    preferredPlatform = uiState.value.selectedApp?.displayName.orEmpty()
+                )
+            )
+            coordinator.lastActionReport.value = ActionReport(
+                status = ActionStatus.EXECUTED,
+                message = "Playlist \"$playlistName\" guardada en tu cuenta."
+            )
+        }
     }
 
     fun deleteHistoryItem(id: Long) = viewModelScope.launch {
@@ -909,7 +1061,7 @@ class FamousDjViewModel(
         localMemory.clearAllMemory()
         handleMutationResult(res)
         if (res.isSuccess) {
-            _lastActionReport.value = ActionReport(
+            coordinator.lastActionReport.value = ActionReport(
                 status = ActionStatus.EXECUTED,
                 message = "Memoria musical local y en la nube eliminada."
             )
@@ -951,11 +1103,18 @@ class FamousDjViewModel(
 
     fun resetPreferences() = viewModelScope.launch {
         userPreferences.resetAllPreferences()
+        AbrilDjService.syncWithPreferences(
+            context = appContext,
+            notificationPanelEnabled = false,
+            backgroundWakeAbrilEnabled = false
+        )
         syncProfileToCloud()
     }
 
     private suspend fun syncProfileToCloud() {
-        handleMutationResult(firestoreRepository.syncUserProfile(settingsStateFlow.value))
+        val latestSettings = runCatching { userPreferences.settingsFlow.first() }
+            .getOrDefault(settingsStateFlow.value)
+        handleMutationResult(firestoreRepository.syncUserProfile(latestSettings))
     }
 
     private fun handleMutationResult(result: Result<Unit>) {
@@ -981,12 +1140,11 @@ class FamousDjViewModel(
             in 12..18 -> "Buenas tardes"
             else -> "Buenas noches"
         }
-        return if (namePrefix != null) "$base, $namePrefix" else "$base, cabina lista"
+        return if (namePrefix != null) "$base, $namePrefix • Abril lista" else "$base • Soy Abril"
     }
 
     override fun onCleared() {
         super.onCleared()
-        voiceEngine.release()
-        playbackController.release()
+        sleepTimerJob?.cancel()
     }
 }

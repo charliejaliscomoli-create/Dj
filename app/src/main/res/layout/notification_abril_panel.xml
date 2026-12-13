@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_notif_studio_surface"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingLeft="12dp"
+    android:paddingTop="8dp"
+    android:paddingRight="10dp"
+    android:paddingBottom="8dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical"
+        android:paddingRight="8dp">
+
+        <TextView
+            android:id="@+id/notif_track_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="Abril lista"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/notif_track_subtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="EQ IA activo"
+            android:textColor="#B8C4E0"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/notif_btn_prev"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="Canción anterior"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_notif_previous" />
+
+    <ImageButton
+        android:id="@+id/notif_btn_play_pause"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="Reproducir o pausar"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_notif_play" />
+
+    <ImageButton
+        android:id="@+id/notif_btn_next"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="@android:color/transparent"
+        android:contentDescription="Siguiente canción"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_notif_next" />
+
+    <ImageButton
+        android:id="@+id/notif_btn_abril"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginLeft="4dp"
+        android:background="@drawable/bg_notif_abril_pill"
+        android:contentDescription="Hablar con Abril"
+        android:padding="8dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_notif_mic_abril" />
+
+</LinearLayout>

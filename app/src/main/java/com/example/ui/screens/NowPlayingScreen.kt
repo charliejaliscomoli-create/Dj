@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,7 +21,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Refresh
@@ -30,16 +33,23 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -49,8 +59,10 @@ import com.example.ai.DjCandidateOption
 import com.example.ui.FamousDjUiState
 import com.example.ui.components.ActionStatusBadge
 import com.example.ui.components.CandidateOptionCard
+import com.example.ui.components.SleepTimerCard
 import com.example.ui.components.SoundWaveVisualizer
 import com.example.ui.components.TransportControlBar
+import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.DeckStroke
 import com.example.ui.theme.DeckSurface
 import com.example.ui.theme.NeonCyanGlow
@@ -61,6 +73,7 @@ import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StudioMidnight
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 
 @Composable
 fun NowPlayingScreen(
@@ -75,10 +88,26 @@ fun NowPlayingScreen(
     onSaveFavorite: () -> Unit,
     onFindSimilar: () -> Unit,
     onProposeNext: () -> Unit,
+    onTrackStory: () -> Unit,
+    onStartSleepTimer: (Int) -> Unit,
+    onCancelSleepTimer: () -> Unit,
     onSelectCandidate: (DjCandidateOption) -> Unit,
+    onSaveCandidate: (DjCandidateOption) -> Unit,
+    onOpenEqualizer: () -> Unit = {},
+    onTuneEqWithAi: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val pb = uiState.playbackState
+    var liveElapsedMs by remember(pb.title, pb.positionMs, pb.isPlaying) {
+        mutableLongStateOf(pb.livePositionAt())
+    }
+    LaunchedEffect(pb.isPlaying, pb.positionMs, pb.lastPositionUpdateMs, pb.durationMs) {
+        liveElapsedMs = pb.livePositionAt()
+        while (pb.isPlaying && pb.durationMs > 0L) {
+            delay(1_000L)
+            liveElapsedMs = pb.livePositionAt(SystemClock.elapsedRealtime())
+        }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -174,19 +203,29 @@ fun NowPlayingScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(92.dp)
+                                .size(96.dp)
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(
                                     Brush.linearGradient(listOf(NeonViolet, NeonCyanGlow))
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MusicNote,
-                                contentDescription = null,
-                                tint = TextPrimary,
-                                modifier = Modifier.size(44.dp)
-                            )
+                            val artBitmap = pb.albumArt
+                            if (artBitmap != null) {
+                                Image(
+                                    bitmap = artBitmap.asImageBitmap(),
+                                    contentDescription = "Carátula de ${pb.title}",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = null,
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
                         }
 
                         Text(
@@ -205,6 +244,36 @@ fun NowPlayingScreen(
                             style = MaterialTheme.typography.bodyLarge,
                             color = TextSecondary
                         )
+
+                        if (pb.durationMs > 0L) {
+                            val progress = (liveElapsedMs.toFloat() / pb.durationMs.toFloat()).coerceIn(0f, 1f)
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    color = NeonCyanGlow,
+                                    trackColor = DeckSurface,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = formatDurationMs(liveElapsedMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                    Text(
+                                        text = formatDurationMs(pb.durationMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary
+                                    )
+                                }
+                            }
+                        }
 
                         SoundWaveVisualizer(
                             voiceState = uiState.voiceState,
@@ -268,19 +337,114 @@ fun NowPlayingScreen(
         }
 
         item {
-            Button(
-                onClick = onProposeNext,
-                colors = ButtonDefaults.buttonColors(containerColor = DeckSurface),
-                border = BorderStroke(1.dp, NeonCyanGlow.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Proponer siguiente canción con Famous DJ",
-                    color = NeonCyanGlow
-                )
+                Button(
+                    onClick = onProposeNext,
+                    colors = ButtonDefaults.buttonColors(containerColor = DeckSurface),
+                    border = BorderStroke(1.dp, NeonCyanGlow.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                ) {
+                    Text(
+                        text = "Siguiente tema DJ",
+                        color = NeonCyanGlow,
+                        maxLines = 1
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onTrackStory,
+                    border = BorderStroke(1.dp, NeonVioletBright.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .testTag("now_playing_story_btn")
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, tint = NeonVioletBright)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Dato DJ", color = TextPrimary, maxLines = 1)
+                }
             }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = DeckSurface),
+                border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Equalizer, contentDescription = null, tint = NeonCyanGlow)
+                            Column {
+                                Text(
+                                    text = "Ecualizador IA: ${uiState.eqState.activeProfileName}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "${uiState.eqState.detectedGenre} • ${uiState.eqState.rhythmFeel}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = NeonCyanGlow
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = uiState.eqState.aiExplanation,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenEqualizer,
+                            border = BorderStroke(1.dp, NeonCyanGlow),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Text("Abrir EQ", color = NeonCyanGlow)
+                        }
+                        Button(
+                            onClick = onTuneEqWithAi,
+                            enabled = !uiState.eqState.isAnalyzingAi,
+                            colors = ButtonDefaults.buttonColors(containerColor = NeonViolet),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                        ) {
+                            Text(if (uiState.eqState.isAnalyzingAi) "Ajustando..." else "Ajustar IA")
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SleepTimerCard(
+                remainingSec = uiState.sleepTimerRemainingSec,
+                onStartTimer = onStartSleepTimer,
+                onCancelTimer = onCancelSleepTimer
+            )
         }
 
         uiState.lastActionReport?.let { report ->
@@ -298,9 +462,14 @@ fun NowPlayingScreen(
                 )
             }
             items(uiState.activeCandidates) { candidate ->
+                val isFav = uiState.memory.tracks.any {
+                    it.title.equals(candidate.title, ignoreCase = true)
+                }
                 CandidateOptionCard(
                     candidate = candidate,
-                    onSelect = { onSelectCandidate(candidate) }
+                    onSelect = { onSelectCandidate(candidate) },
+                    onFavorite = { onSaveCandidate(candidate) },
+                    isFavorited = isFav
                 )
             }
         }

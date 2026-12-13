@@ -134,6 +134,10 @@ class PlaybackController(private val context: Context) {
         val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
         val duration = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
         val position = state?.position ?: 0L
+        val speed = state?.playbackSpeed ?: 1f
+        val lastUpdate = state?.lastPositionUpdateTime ?: SystemClock.elapsedRealtime()
+        val artBitmap = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
         val isPlaying = state?.state == PlaybackState.STATE_PLAYING
         val appName = resolveAppLabel(preferred.packageName)
 
@@ -144,8 +148,11 @@ class PlaybackController(private val context: Context) {
             packageName = preferred.packageName,
             appName = appName,
             isPlaying = isPlaying,
-            positionMs = position,
+            positionMs = position.coerceAtLeast(0L),
             durationMs = duration.coerceAtLeast(0L),
+            playbackSpeed = speed,
+            lastPositionUpdateMs = lastUpdate,
+            albumArt = artBitmap,
             hasSessionAccess = true,
             statusNote = if (title.isNotBlank()) {
                 if (isPlaying) "Reproduciendo en $appName" else "En pausa en $appName"

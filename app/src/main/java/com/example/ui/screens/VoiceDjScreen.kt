@@ -47,8 +47,11 @@ import com.example.ui.DjChatMessage
 import com.example.ui.FamousDjUiState
 import com.example.ui.components.ActionStatusBadge
 import com.example.ui.components.CandidateOptionCard
+import com.example.ui.components.DjErrorBannerCard
+import com.example.ui.components.DjQuickActionsStrip
 import com.example.ui.components.DjStatusPill
 import com.example.ui.components.DjVoiceOrb
+import com.example.ui.components.GenreBridgeDialog
 import com.example.ui.components.SoundWaveVisualizer
 import com.example.ui.theme.DeckStroke
 import com.example.ui.theme.DeckSurface
@@ -70,11 +73,19 @@ fun VoiceDjScreen(
     onStopSpeaking: () -> Unit,
     onSendTextPrompt: (String) -> Unit,
     onSelectCandidate: (DjCandidateOption) -> Unit,
+    onSaveCandidate: (DjCandidateOption) -> Unit,
     onToggleContinuousMode: (Boolean) -> Unit,
     onClearConversation: () -> Unit,
+    onQueryCurrentTrack: () -> Unit,
+    onCuratedSetlist: () -> Unit,
+    onGenreBridge: (String) -> Unit,
+    onTrackStory: () -> Unit,
+    onDismissError: () -> Unit,
+    onToggleBackgroundWakeAbril: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by remember { mutableStateOf("") }
+    var showBridgeDialog by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(uiState.chatMessages.size) {
@@ -98,12 +109,13 @@ fun VoiceDjScreen(
         ) {
             Column {
                 Text(
-                    text = "DJ por voz",
+                    text = "Abril • DJ por voz",
                     style = MaterialTheme.typography.headlineMedium,
                     color = TextPrimary
                 )
                 Text(
-                    text = "Reproductor: ${uiState.selectedApp?.displayName ?: "No definido"}",
+                    text = "Reproductor: ${uiState.selectedApp?.displayName ?: "No definido"}" +
+                        if (uiState.isAbrilBackgroundListening) " • Escucha 'Abril' activa" else "",
                     style = MaterialTheme.typography.labelMedium,
                     color = NeonCyanGlow
                 )
@@ -144,7 +156,7 @@ fun VoiceDjScreen(
                         color = TextPrimary
                     )
                     Text(
-                        text = "Vuelve a escuchar tras responder preguntas (solo en esta pantalla)",
+                        text = "Vuelve a escuchar tras responder preguntas en pantalla",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextSecondary
                     )
@@ -155,6 +167,47 @@ fun VoiceDjScreen(
                     modifier = Modifier.testTag("switch_continuous_conversation")
                 )
             }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = DeckSurface,
+            border = BorderStroke(1.dp, DeckStroke),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Responder a \"Abril\" en segundo plano",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Funciona con pantalla apagada o usando otras aplicaciones",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextSecondary
+                    )
+                }
+                Switch(
+                    checked = uiState.settings.backgroundWakeAbrilEnabled,
+                    onCheckedChange = onToggleBackgroundWakeAbril,
+                    modifier = Modifier.testTag("switch_bg_wake_abril")
+                )
+            }
+        }
+
+        uiState.aiErrorMessage?.let { err ->
+            DjErrorBannerCard(
+                message = err,
+                onDismiss = onDismissError,
+                onRetry = onRequestMicAndListen
+            )
         }
 
         // Chat stream
@@ -169,10 +222,19 @@ fun VoiceDjScreen(
             items(uiState.chatMessages, key = { it.id }) { msg ->
                 DjMessageBubble(
                     message = msg,
-                    onSelectCandidate = onSelectCandidate
+                    favoriteTitles = uiState.memory.tracks.map { it.title },
+                    onSelectCandidate = onSelectCandidate,
+                    onSaveCandidate = onSaveCandidate
                 )
             }
         }
+
+        DjQuickActionsStrip(
+            onQueryTrack = onQueryCurrentTrack,
+            onCuratedSetlist = onCuratedSetlist,
+            onOpenGenreBridge = { showBridgeDialog = true },
+            onTrackStory = onTrackStory
+        )
 
         // Soundwave + Voice Orb
         Surface(
@@ -224,7 +286,7 @@ fun VoiceDjScreen(
                         value = inputText,
                         onValueChange = { inputText = it },
                         placeholder = {
-                            Text("O escribe tu comando (ej. Pon norteño clásico)")
+                            Text("Ej: Abril, pon norteño clásico o ecualizador banda")
                         },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -268,12 +330,22 @@ fun VoiceDjScreen(
             }
         }
     }
+
+    if (showBridgeDialog) {
+        GenreBridgeDialog(
+            currentMood = uiState.settings.djActiveSessionMood,
+            onSelectTargetGenre = onGenreBridge,
+            onDismiss = { showBridgeDialog = false }
+        )
+    }
 }
 
 @Composable
 private fun DjMessageBubble(
     message: DjChatMessage,
-    onSelectCandidate: (DjCandidateOption) -> Unit
+    favoriteTitles: List<String>,
+    onSelectCandidate: (DjCandidateOption) -> Unit,
+    onSaveCandidate: (DjCandidateOption) -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -304,7 +376,7 @@ private fun DjMessageBubble(
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
                 Text(
-                    text = if (message.isUser) "TÚ" else "FAMOUS DJ",
+                    text = if (message.isUser) "TÚ" else "ABRIL DJ",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (message.isUser) NeonVioletBright else NeonCyanGlow
                 )
@@ -331,9 +403,12 @@ private fun DjMessageBubble(
 
         if (message.candidates.isNotEmpty()) {
             message.candidates.forEach { candidate ->
+                val isFav = favoriteTitles.any { it.equals(candidate.title, ignoreCase = true) }
                 CandidateOptionCard(
                     candidate = candidate,
-                    onSelect = { onSelectCandidate(candidate) }
+                    onSelect = { onSelectCandidate(candidate) },
+                    onFavorite = { onSaveCandidate(candidate) },
+                    isFavorited = isFav
                 )
             }
         }

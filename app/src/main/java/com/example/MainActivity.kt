@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -75,6 +76,7 @@ import com.example.ui.FamousDjViewModel
 import com.example.ui.screens.AboutPermissionsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ConnectedAppsScreen
+import com.example.ui.screens.EqualizerScreen
 import com.example.ui.screens.FavoritesScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
@@ -110,6 +112,7 @@ object FamousRoutes {
     const val PREFERENCES = "preferences"
     const val SETTINGS = "settings"
     const val ABOUT = "about_permissions"
+    const val EQUALIZER = "equalizer"
 }
 
 private data class TopTab(
@@ -198,13 +201,49 @@ fun FamousDjApp(
     val currentDestination = backStackEntry?.destination
 
     var showMicRationale by remember { mutableStateOf(false) }
+    var pendingActionAfterMic by remember { mutableStateOf("LISTEN") }
+    var pendingPostNotifAction by remember { mutableStateOf("PANEL") }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            if (pendingPostNotifAction == "BG_WAKE") {
+                viewModel.setBackgroundWakeAbrilEnabled(true)
+            } else {
+                viewModel.setNotificationPanelEnabled(true)
+            }
+        } else {
+            viewModel.onNotificationPermissionDenied()
+        }
+    }
+
+    val hasPostNotificationPermission: () -> Boolean = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         viewModel.onMicPermissionResult(granted)
         if (granted) {
-            viewModel.startVoiceCommand()
+            if (pendingActionAfterMic == "BG_WAKE") {
+                if (hasPostNotificationPermission()) {
+                    viewModel.setBackgroundWakeAbrilEnabled(true)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pendingPostNotifAction = "BG_WAKE"
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } else {
+                viewModel.startVoiceCommand()
+            }
         }
     }
 
@@ -216,7 +255,39 @@ fun FamousDjApp(
         if (granted) {
             viewModel.startVoiceCommand()
         } else {
+            pendingActionAfterMic = "LISTEN"
             showMicRationale = true
+        }
+    }
+
+    val handleToggleNotificationPanel: (Boolean) -> Unit = { enabled ->
+        if (!enabled) {
+            viewModel.setNotificationPanelEnabled(false)
+        } else if (hasPostNotificationPermission()) {
+            viewModel.setNotificationPanelEnabled(true)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingPostNotifAction = "PANEL"
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val handleToggleBackgroundWakeAbril: (Boolean) -> Unit = { enabled ->
+        if (!enabled) {
+            viewModel.setBackgroundWakeAbrilEnabled(false)
+        } else {
+            val micGranted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!micGranted) {
+                pendingActionAfterMic = "BG_WAKE"
+                showMicRationale = true
+            } else if (hasPostNotificationPermission()) {
+                viewModel.setBackgroundWakeAbrilEnabled(true)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pendingPostNotifAction = "BG_WAKE"
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -333,12 +404,22 @@ fun FamousDjApp(
                                 onVolumeUp = viewModel::volumeUp,
                                 onLaunchPreset = viewModel::launchDjSessionPreset,
                                 onSelectCandidate = viewModel::executeCandidateSearch,
+                                onSaveCandidate = viewModel::saveCandidateAsFavorite,
+                                onSaveSetlist = viewModel::saveActiveCandidatesAsPlaylist,
                                 onProposeNextTrack = viewModel::requestNextDjProposal,
+                                onQueryCurrentTrack = viewModel::queryCurrentTrackQuick,
+                                onCuratedSetlist = viewModel::requestCuratedSetlist,
+                                onGenreBridge = viewModel::requestGenreBridge,
+                                onTrackStory = viewModel::requestCurrentTrackStory,
+                                onDismissError = viewModel::dismissErrorBanner,
                                 onOpenNotificationSettings = viewModel::openNotificationListenerSettings,
                                 onNavigateToVoiceDj = { navigateToTopTab(FamousRoutes.VOICE_DJ) },
                                 onNavigateToHistory = { navController.navigate(FamousRoutes.HISTORY) },
                                 onNavigateToApps = { navController.navigate(FamousRoutes.APPS) },
-                                onNavigateToNowPlaying = { navigateToTopTab(FamousRoutes.NOW_PLAYING) }
+                                onNavigateToNowPlaying = { navigateToTopTab(FamousRoutes.NOW_PLAYING) },
+                                onNavigateToEqualizer = { navController.navigate(FamousRoutes.EQUALIZER) },
+                                onToggleNotificationPanel = handleToggleNotificationPanel,
+                                onToggleBackgroundWakeAbril = handleToggleBackgroundWakeAbril
                             )
                         }
 
@@ -350,8 +431,15 @@ fun FamousDjApp(
                                 onStopSpeaking = viewModel::stopDjSpeaking,
                                 onSendTextPrompt = viewModel::sendTextPrompt,
                                 onSelectCandidate = viewModel::executeCandidateSearch,
+                                onSaveCandidate = viewModel::saveCandidateAsFavorite,
                                 onToggleContinuousMode = viewModel::setContinuousConversation,
-                                onClearConversation = viewModel::clearChatConversation
+                                onClearConversation = viewModel::clearChatConversation,
+                                onQueryCurrentTrack = viewModel::queryCurrentTrackQuick,
+                                onCuratedSetlist = viewModel::requestCuratedSetlist,
+                                onGenreBridge = viewModel::requestGenreBridge,
+                                onTrackStory = viewModel::requestCurrentTrackStory,
+                                onDismissError = viewModel::dismissErrorBanner,
+                                onToggleBackgroundWakeAbril = handleToggleBackgroundWakeAbril
                             )
                         }
 
@@ -361,7 +449,8 @@ fun FamousDjApp(
                                 onInterpretWithAi = viewModel::sendTextPrompt,
                                 onDirectPlayerSearch = { q -> viewModel.executeDirectSearch(q) },
                                 onSelectPlayer = viewModel::selectDefaultPlayer,
-                                onSelectCandidate = viewModel::executeCandidateSearch
+                                onSelectCandidate = viewModel::executeCandidateSearch,
+                                onSaveCandidate = viewModel::saveCandidateAsFavorite
                             )
                         }
 
@@ -378,7 +467,13 @@ fun FamousDjApp(
                                 onSaveFavorite = viewModel::saveCurrentTrackAsFavorite,
                                 onFindSimilar = viewModel::requestSimilarToCurrent,
                                 onProposeNext = viewModel::requestNextDjProposal,
-                                onSelectCandidate = viewModel::executeCandidateSearch
+                                onTrackStory = viewModel::requestCurrentTrackStory,
+                                onStartSleepTimer = viewModel::startSleepTimer,
+                                onCancelSleepTimer = viewModel::cancelSleepTimer,
+                                onSelectCandidate = viewModel::executeCandidateSearch,
+                                onSaveCandidate = viewModel::saveCandidateAsFavorite,
+                                onOpenEqualizer = { navController.navigate(FamousRoutes.EQUALIZER) },
+                                onTuneEqWithAi = viewModel::tuneEqWithAiNow
                             )
                         }
 
@@ -391,7 +486,8 @@ fun FamousDjApp(
                                 onOpenApps = { navController.navigate(FamousRoutes.APPS) },
                                 onOpenPreferences = { navController.navigate(FamousRoutes.PREFERENCES) },
                                 onOpenSettings = { navController.navigate(FamousRoutes.SETTINGS) },
-                                onOpenAbout = { navController.navigate(FamousRoutes.ABOUT) }
+                                onOpenAbout = { navController.navigate(FamousRoutes.ABOUT) },
+                                onOpenEqualizer = { navController.navigate(FamousRoutes.EQUALIZER) }
                             )
                         }
 
@@ -468,7 +564,25 @@ fun FamousDjApp(
                                 onResetPreferences = viewModel::resetPreferences,
                                 onSignOut = {
                                     signOut(credentialManager = credentialManager, scope = scope)
-                                }
+                                },
+                                onToggleNotificationPanel = handleToggleNotificationPanel,
+                                onToggleBackgroundWakeAbril = handleToggleBackgroundWakeAbril,
+                                onOpenEqualizer = { navController.navigate(FamousRoutes.EQUALIZER) }
+                            )
+                        }
+
+                        composable(FamousRoutes.EQUALIZER) {
+                            EqualizerScreen(
+                                uiState = uiState,
+                                eqState = uiState.eqState,
+                                onBack = { navController.popBackStack() },
+                                onToggleEqEnabled = viewModel::setEqEnabled,
+                                onToggleAiAuto = viewModel::setEqAiAutoEnabled,
+                                onTuneWithAiNow = viewModel::tuneEqWithAiNow,
+                                onApplyPreset = viewModel::applyEqPreset,
+                                onBandChange = viewModel::setEqBandDb,
+                                onBassBoostChange = viewModel::setEqBassBoost,
+                                onVirtualizerChange = viewModel::setEqVirtualizer
                             )
                         }
 
@@ -489,10 +603,10 @@ fun FamousDjApp(
         AlertDialog(
             onDismissRequest = { showMicRationale = false },
             containerColor = DeckSurface,
-            title = { Text("Permiso de micrófono") },
+            title = { Text("Permiso de micrófono para Abril") },
             text = {
                 Text(
-                    "Famous DJ solo escucha tu voz cuando tocas el micrófono o activas el modo conversación visible. No graba ni almacena audio en segundo plano."
+                    "Abril necesita acceso al micrófono para escuchar tus comandos cuando tocas el botón o cuando activas explícitamente el modo en segundo plano con el panel de notificaciones visible."
                 )
             },
             confirmButton = {

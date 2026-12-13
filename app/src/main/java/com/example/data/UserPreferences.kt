@@ -27,7 +27,11 @@ data class UserSettingsState(
     val djAvoidRepeats: Boolean = true,
     val djEnergyLevel: String = "Equilibrado",
     val djActiveSessionMood: String = "Sesión libre",
-    val voiceLanguageTag: String = "es-MX"
+    val voiceLanguageTag: String = "es-MX",
+    val notificationPanelEnabled: Boolean = false,
+    val backgroundWakeAbrilEnabled: Boolean = false,
+    val eqEnabled: Boolean = true,
+    val eqAiAutoEnabled: Boolean = true
 )
 
 class UserPreferences(private val context: Context) {
@@ -45,6 +49,10 @@ class UserPreferences(private val context: Context) {
         val DJ_ENERGY = stringPreferencesKey("dj_energy_level")
         val DJ_SESSION_MOOD = stringPreferencesKey("dj_session_mood")
         val VOICE_LANGUAGE = stringPreferencesKey("voice_language_tag")
+        val NOTIFICATION_PANEL = booleanPreferencesKey("notification_panel_enabled")
+        val BG_WAKE_ABRIL = booleanPreferencesKey("bg_wake_abril_enabled")
+        val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val EQ_AI_AUTO = booleanPreferencesKey("eq_ai_auto_enabled")
     }
 
     val settingsFlow: Flow<UserSettingsState> = context.famousDataStore.data.map { prefs ->
@@ -61,7 +69,11 @@ class UserPreferences(private val context: Context) {
             djAvoidRepeats = prefs[Keys.DJ_AVOID_REPEATS] ?: true,
             djEnergyLevel = prefs[Keys.DJ_ENERGY] ?: "Equilibrado",
             djActiveSessionMood = prefs[Keys.DJ_SESSION_MOOD] ?: "Sesión libre",
-            voiceLanguageTag = prefs[Keys.VOICE_LANGUAGE] ?: "es-MX"
+            voiceLanguageTag = prefs[Keys.VOICE_LANGUAGE] ?: "es-MX",
+            notificationPanelEnabled = prefs[Keys.NOTIFICATION_PANEL] ?: false,
+            backgroundWakeAbrilEnabled = prefs[Keys.BG_WAKE_ABRIL] ?: false,
+            eqEnabled = prefs[Keys.EQ_ENABLED] ?: true,
+            eqAiAutoEnabled = prefs[Keys.EQ_AI_AUTO] ?: true
         )
     }
 
@@ -122,6 +134,30 @@ class UserPreferences(private val context: Context) {
     suspend fun setDjActiveSessionMood(mood: String) {
         context.famousDataStore.edit { prefs ->
             prefs[Keys.DJ_SESSION_MOOD] = mood
+        }
+    }
+
+    suspend fun setNotificationPanelEnabled(enabled: Boolean) {
+        context.famousDataStore.edit { prefs ->
+            prefs[Keys.NOTIFICATION_PANEL] = enabled
+        }
+    }
+
+    suspend fun setBackgroundWakeAbrilEnabled(enabled: Boolean) {
+        context.famousDataStore.edit { prefs ->
+            prefs[Keys.BG_WAKE_ABRIL] = enabled
+        }
+    }
+
+    suspend fun setEqEnabled(enabled: Boolean) {
+        context.famousDataStore.edit { prefs ->
+            prefs[Keys.EQ_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setEqAiAutoEnabled(enabled: Boolean) {
+        context.famousDataStore.edit { prefs ->
+            prefs[Keys.EQ_AI_AUTO] = enabled
         }
     }
 

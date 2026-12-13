@@ -1,5 +1,8 @@
 package com.example.music
 
+import android.graphics.Bitmap
+import android.os.SystemClock
+
 enum class MusicPlatform(val displayName: String) {
     YOUTUBE_MUSIC("YouTube Music"),
     SPOTIFY("Spotify"),
@@ -42,11 +45,21 @@ data class CurrentPlaybackState(
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    val playbackSpeed: Float = 1f,
+    val lastPositionUpdateMs: Long = 0L,
+    val albumArt: Bitmap? = null,
     val hasSessionAccess: Boolean = false,
     val statusNote: String = "Sin sesión activa detectada"
 ) {
     val hasTrackInfo: Boolean
         get() = title.isNotBlank() || artist.isNotBlank()
+
+    fun livePositionAt(elapsedRealtimeMs: Long = SystemClock.elapsedRealtime()): Long {
+        if (!isPlaying || lastPositionUpdateMs <= 0L) return positionMs.coerceAtLeast(0L)
+        val delta = ((elapsedRealtimeMs - lastPositionUpdateMs) * playbackSpeed).toLong().coerceAtLeast(0L)
+        val estimated = (positionMs + delta).coerceAtLeast(0L)
+        return if (durationMs > 0L) estimated.coerceAtMost(durationMs) else estimated
+    }
 
     fun summaryForAi(): String {
         if (!hasSessionAccess) {

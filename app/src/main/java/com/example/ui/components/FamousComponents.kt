@@ -30,17 +30,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -387,7 +389,7 @@ fun ActionStatusBadge(
 ) {
     val (accent, icon) = when (report.status) {
         ActionStatus.EXECUTED -> StatusEmerald to Icons.Rounded.CheckCircle
-        ActionStatus.SENT_TO_APP -> ElectricBlue to Icons.Rounded.OpenInNew
+        ActionStatus.SENT_TO_APP -> ElectricBlue to Icons.AutoMirrored.Rounded.OpenInNew
         ActionStatus.OPENED_AS_SEARCH -> NeonCyanGlow to Icons.Rounded.Search
         ActionStatus.NOT_SUPPORTED -> StatusCoral to Icons.Rounded.ErrorOutline
         ActionStatus.PENDING_AUTHORIZATION -> StatusAmber to Icons.Rounded.Lock
@@ -588,7 +590,9 @@ fun TransportControlBar(
 fun CandidateOptionCard(
     candidate: DjCandidateOption,
     onSelect: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onFavorite: (() -> Unit)? = null,
+    isFavorited: Boolean = false
 ) {
     Card(
         modifier = modifier
@@ -651,8 +655,20 @@ fun CandidateOptionCard(
                     )
                 }
             }
+            if (onFavorite != null) {
+                IconButton(
+                    onClick = onFavorite,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Icon(
+                        imageVector = if (isFavorited) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = "Guardar en favoritos",
+                        tint = if (isFavorited) StatusCoral else TextSecondary
+                    )
+                }
+            }
             Icon(
-                imageVector = Icons.Rounded.OpenInNew,
+                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                 contentDescription = "Abrir búsqueda",
                 tint = NeonVioletBright
             )

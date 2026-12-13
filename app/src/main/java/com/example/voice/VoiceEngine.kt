@@ -2,7 +2,10 @@ package com.example.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -12,6 +15,7 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.text.Normalizer
 import java.util.Locale
 import java.util.UUID
 
@@ -25,7 +29,59 @@ enum class VoiceListeningState {
     ERROR
 }
 
+data class WakeParseResult(
+    val wakeDetected: Boolean,
+    val wakeOnly: Boolean,
+    val commandText: String
+)
+
+object AbrilWakeParser {
+    private val WAKE_PATTERN = Regex(
+        """^(?:(?:oye|hey|ei|hola|ok|okay|por\s+favor|disculpa)\s+)*(?:abril|april|a\s+bril|avril)\b[,.:;!?¡¿\s-]*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INLINE_WAKE_PATTERN = Regex(
+        """\b(?:oye\s+|hey\s+|hola\s+)?(?:abril|april|avril)\b[,.:;!?¡¿\s-]*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun extractWakeCommand(rawTranscript: String): WakeParseResult {
+        val trimmed = rawTranscript.trim()
+        if (trimmed.isEmpty()) {
+            return WakeParseResult(wakeDetected = false, wakeOnly = false, commandText = "")
+        }
+
+        val normalized = Normalizer.normalize(trimmed, Normalizer.Form.NFD)
+            .replace(Regex("\\p{Mn}+"), "")
+
+        val leadingMatch = WAKE_PATTERN.find(normalized)
+        if (leadingMatch != null) {
+            val remainder = trimmed.drop(leadingMatch.range.last + 1).trim()
+            return WakeParseResult(
+                wakeDetected = true,
+                wakeOnly = remainder.isEmpty(),
+                commandText = remainder
+            )
+        }
+
+        val inlineMatch = INLINE_WAKE_PATTERN.find(normalized)
+        if (inlineMatch != null) {
+            val remainder = trimmed.drop(inlineMatch.range.last + 1).trim()
+                .ifBlank { trimmed.removeRange(inlineMatch.range).trim() }
+            return WakeParseResult(
+                wakeDetected = true,
+                wakeOnly = remainder.isEmpty(),
+                commandText = remainder
+            )
+        }
+
+        return WakeParseResult(wakeDetected = false, wakeOnly = false, commandText = trimmed)
+    }
+}
+
 class VoiceEngine(private val context: Context) {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _state = MutableStateFlow(VoiceListeningState.IDLE)
     val state: StateFlow<VoiceListeningState> = _state.asStateFlow()
@@ -42,12 +98,18 @@ class VoiceEngine(private val context: Context) {
     private val _ttsReady = MutableStateFlow(false)
     val ttsReady: StateFlow<Boolean> = _ttsReady.asStateFlow()
 
+    private val _isStandbyListening = MutableStateFlow(false)
+    val isStandbyListening: StateFlow<Boolean> = _isStandbyListening.asStateFlow()
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var speechRate: Float = 1.04f
 
     private var onFinalTranscript: ((String) -> Unit)? = null
+    private var onErrorCallback: ((String) -> Unit)? = null
+    private var onStandbyMissOrSilence: (() -> Unit)? = null
     private var onSpeechFinishedCallback: (() -> Unit)? = null
+    private var silentErrorMode: Boolean = false
 
     val isSpeechRecognitionAvailable: Boolean
         get() = SpeechRecognizer.isRecognitionAvailable(context)
@@ -56,15 +118,29 @@ class VoiceEngine(private val context: Context) {
         initTts()
     }
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun initTts() {
         textToSpeech = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val tts = textToSpeech ?: return@TextToSpeech
-                val mxLocale = Locale("es", "MX")
+                val mxLocale = Locale.forLanguageTag("es-MX")
                 val res = tts.setLanguage(mxLocale)
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts.setLanguage(Locale("es", "ES"))
+                    tts.setLanguage(Locale.forLanguageTag("es-ES"))
                 }
+                tts.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 tts.setSpeechRate(speechRate)
                 tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -72,25 +148,37 @@ class VoiceEngine(private val context: Context) {
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        if (_state.value == VoiceListeningState.SPEAKING) {
-                            _state.value = VoiceListeningState.IDLE
+                        runOnMain {
+                            if (_state.value == VoiceListeningState.SPEAKING) {
+                                _state.value = VoiceListeningState.IDLE
+                            }
+                            val cb = onSpeechFinishedCallback
+                            onSpeechFinishedCallback = null
+                            cb?.invoke()
                         }
-                        onSpeechFinishedCallback?.invoke()
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        if (_state.value == VoiceListeningState.SPEAKING) {
-                            _state.value = VoiceListeningState.IDLE
+                        runOnMain {
+                            if (_state.value == VoiceListeningState.SPEAKING) {
+                                _state.value = VoiceListeningState.IDLE
+                            }
+                            val cb = onSpeechFinishedCallback
+                            onSpeechFinishedCallback = null
+                            cb?.invoke()
                         }
-                        onSpeechFinishedCallback?.invoke()
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        if (_state.value == VoiceListeningState.SPEAKING) {
-                            _state.value = VoiceListeningState.IDLE
+                        runOnMain {
+                            if (_state.value == VoiceListeningState.SPEAKING) {
+                                _state.value = VoiceListeningState.IDLE
+                            }
+                            val cb = onSpeechFinishedCallback
+                            onSpeechFinishedCallback = null
+                            cb?.invoke()
                         }
-                        onSpeechFinishedCallback?.invoke()
                     }
                 })
                 _ttsReady.value = true
@@ -108,21 +196,58 @@ class VoiceEngine(private val context: Context) {
 
     fun startListening(
         languageTag: String = "es-MX",
+        onError: ((String) -> Unit)? = null,
         onResult: (String) -> Unit
     ) {
-        if (!isSpeechRecognitionAvailable) {
-            _voiceError.value = "El reconocimiento de voz del sistema no está disponible en este dispositivo."
-            _state.value = VoiceListeningState.ERROR
-            return
+        runOnMain {
+            if (!isSpeechRecognitionAvailable) {
+                val msg = "El reconocimiento de voz del sistema no está disponible en este dispositivo."
+                _voiceError.value = msg
+                _state.value = VoiceListeningState.ERROR
+                onError?.invoke(msg)
+                return@runOnMain
+            }
+
+            stopSpeaking()
+            silentErrorMode = false
+            _isStandbyListening.value = false
+            _voiceError.value = null
+            _partialTranscript.value = ""
+            onStandbyMissOrSilence = null
+            onErrorCallback = onError
+            onFinalTranscript = onResult
+
+            startRecognizerInternal(languageTag)
         }
+    }
 
-        stopSpeaking()
-        _voiceError.value = null
-        _partialTranscript.value = ""
-        onFinalTranscript = onResult
+    fun startWakeStandby(
+        languageTag: String = "es-MX",
+        onTranscript: (String) -> Unit,
+        onCycleEndNoSpeech: () -> Unit
+    ) {
+        runOnMain {
+            if (!isSpeechRecognitionAvailable) {
+                _isStandbyListening.value = false
+                return@runOnMain
+            }
+            if (_state.value == VoiceListeningState.SPEAKING || _state.value == VoiceListeningState.PROCESSING) {
+                onCycleEndNoSpeech()
+                return@runOnMain
+            }
+            silentErrorMode = true
+            _isStandbyListening.value = true
+            _voiceError.value = null
+            _partialTranscript.value = ""
+            onErrorCallback = null
+            onFinalTranscript = onTranscript
+            onStandbyMissOrSilence = onCycleEndNoSpeech
+            startRecognizerInternal(languageTag)
+        }
+    }
 
+    private fun startRecognizerInternal(languageTag: String) {
         ensureRecognizer()
-
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
@@ -137,16 +262,37 @@ class VoiceEngine(private val context: Context) {
             speechRecognizer?.startListening(intent)
         }.onFailure { err ->
             Log.e(TAG, "Failed to start listening", err)
-            _voiceError.value = "No se pudo iniciar el micrófono: ${err.localizedMessage}"
-            _state.value = VoiceListeningState.ERROR
+            if (silentErrorMode) {
+                _isStandbyListening.value = false
+                _state.value = VoiceListeningState.IDLE
+                val standbyCb = onStandbyMissOrSilence
+                onStandbyMissOrSilence = null
+                onFinalTranscript = null
+                standbyCb?.invoke()
+            } else {
+                val msg = "No se pudo iniciar el micrófono: ${err.localizedMessage}"
+                _voiceError.value = msg
+                _state.value = VoiceListeningState.ERROR
+                val errCb = onErrorCallback
+                onErrorCallback = null
+                onFinalTranscript = null
+                errCb?.invoke(msg)
+            }
         }
     }
 
     fun cancelListening() {
-        runCatching { speechRecognizer?.cancel() }
-        _audioLevel.value = 0f
-        _partialTranscript.value = ""
-        _state.value = VoiceListeningState.IDLE
+        runOnMain {
+            silentErrorMode = false
+            _isStandbyListening.value = false
+            onFinalTranscript = null
+            onErrorCallback = null
+            onStandbyMissOrSilence = null
+            runCatching { speechRecognizer?.cancel() }
+            _audioLevel.value = 0f
+            _partialTranscript.value = ""
+            _state.value = VoiceListeningState.IDLE
+        }
     }
 
     fun setProcessing() {
@@ -166,7 +312,8 @@ class VoiceEngine(private val context: Context) {
     ) {
         onSpeechFinishedCallback = onDone
         if (!enabled || !_ttsReady.value || text.isBlank()) {
-            onDone?.invoke()
+            onSpeechFinishedCallback = null
+            runOnMain { onDone?.invoke() }
             return
         }
         val utteranceId = UUID.randomUUID().toString()
@@ -190,6 +337,11 @@ class VoiceEngine(private val context: Context) {
         }
     }
 
+    private fun resetRecognizer() {
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = null
+    }
+
     private fun ensureRecognizer() {
         if (speechRecognizer != null) return
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
@@ -203,7 +355,6 @@ class VoiceEngine(private val context: Context) {
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    // Normalize typical SpeechRecognizer rmsdB (-2f..10f) to 0f..1f
                     val normalized = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1f)
                     _audioLevel.value = normalized
                 }
@@ -212,33 +363,66 @@ class VoiceEngine(private val context: Context) {
 
                 override fun onEndOfSpeech() {
                     _audioLevel.value = 0f
-                    if (_state.value == VoiceListeningState.LISTENING) {
+                    if (_state.value == VoiceListeningState.LISTENING && !silentErrorMode) {
                         _state.value = VoiceListeningState.PROCESSING
                     }
                 }
 
                 override fun onError(error: Int) {
                     _audioLevel.value = 0f
-                    val msg = mapSpeechError(error)
+                    if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        resetRecognizer()
+                    }
+                    if (silentErrorMode) {
+                        _isStandbyListening.value = false
+                        _state.value = VoiceListeningState.IDLE
+                        val cb = onStandbyMissOrSilence
+                        onStandbyMissOrSilence = null
+                        onFinalTranscript = null
+                        onErrorCallback = null
+                        cb?.invoke()
+                        return
+                    }
+                    onFinalTranscript = null
+                    val errCb = onErrorCallback
+                    onErrorCallback = null
                     if (error == SpeechRecognizer.ERROR_CLIENT) {
                         _state.value = VoiceListeningState.IDLE
                         return
                     }
+                    val msg = mapSpeechError(error)
                     _voiceError.value = msg
                     _state.value = VoiceListeningState.ERROR
+                    errCb?.invoke(msg)
                 }
 
                 override fun onResults(results: Bundle?) {
                     _audioLevel.value = 0f
+                    _isStandbyListening.value = false
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     val best = matches?.firstOrNull()?.trim().orEmpty()
+                    val callback = onFinalTranscript
+                    val errCb = onErrorCallback
+                    val standbyFallback = onStandbyMissOrSilence
+                    onFinalTranscript = null
+                    onErrorCallback = null
+                    onStandbyMissOrSilence = null
                     if (best.isNotEmpty()) {
                         _partialTranscript.value = best
-                        _state.value = VoiceListeningState.PROCESSING
-                        onFinalTranscript?.invoke(best)
+                        if (!silentErrorMode) {
+                            _state.value = VoiceListeningState.PROCESSING
+                        } else {
+                            _state.value = VoiceListeningState.IDLE
+                        }
+                        callback?.invoke(best)
+                    } else if (silentErrorMode) {
+                        _state.value = VoiceListeningState.IDLE
+                        standbyFallback?.invoke()
                     } else {
-                        _voiceError.value = "No logré escucharte con claridad. Intenta de nuevo."
+                        val msg = "No logré escucharte con claridad. Intenta de nuevo."
+                        _voiceError.value = msg
                         _state.value = VoiceListeningState.ERROR
+                        errCb?.invoke(msg)
                     }
                 }
 
@@ -263,15 +447,16 @@ class VoiceEngine(private val context: Context) {
         SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
             "El reconocimiento de voz requiere conexión estable."
         SpeechRecognizer.ERROR_NO_MATCH -> "No entendí tu instrucción. ¿Puedes repetirla?"
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "El micrófono está ocupado en este momento."
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "El micrófono estaba ocupado. Intenta tocar de nuevo."
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No detecté voz a tiempo. Toca el micrófono para intentar de nuevo."
         else -> "Error en el reconocimiento de voz (código $code)."
     }
 
     fun release() {
         onSpeechFinishedCallback = null
-        runCatching { speechRecognizer?.destroy() }
-        speechRecognizer = null
+        onFinalTranscript = null
+        onStandbyMissOrSilence = null
+        runOnMain { resetRecognizer() }
         runCatching {
             textToSpeech?.stop()
             textToSpeech?.shutdown()

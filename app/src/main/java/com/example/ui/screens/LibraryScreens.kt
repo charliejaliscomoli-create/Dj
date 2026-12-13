@@ -18,16 +18,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -100,14 +101,22 @@ fun LibraryHubScreen(
     onOpenPreferences: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenEqualizer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val installedCount = uiState.installedApps.count { it.isInstalled }
     val items = listOf(
         HubDestinationItem(
+            title = "Ecualizador con IA",
+            subtitle = "${uiState.eqState.activeProfileName} • ${if (uiState.eqState.aiAutoMode) "Ajuste automático por canción" else "Modo manual"}",
+            icon = Icons.Rounded.Equalizer,
+            testTag = "hub_equalizer",
+            onClick = onOpenEqualizer
+        ),
+        HubDestinationItem(
             title = "Playlists y Sesiones DJ",
             subtitle = "${uiState.sessionPresets.size} sesiones inteligentes • ${uiState.memory.playlists.size} guardadas",
-            icon = Icons.Rounded.QueueMusic,
+            icon = Icons.AutoMirrored.Rounded.QueueMusic,
             testTag = "hub_playlists",
             onClick = onOpenPlaylists
         ),
@@ -120,7 +129,7 @@ fun LibraryHubScreen(
         ),
         HubDestinationItem(
             title = "Historial de solicitudes",
-            subtitle = "${uiState.memory.history.size} solicitudes registradas localmente",
+            subtitle = "${uiState.memory.history.size} solicitudes registradas en tu cuenta",
             icon = Icons.Rounded.History,
             testTag = "hub_history",
             onClick = onOpenHistory
@@ -134,7 +143,7 @@ fun LibraryHubScreen(
         ),
         HubDestinationItem(
             title = "Preferencias musicales",
-            subtitle = "Estilo del DJ, memoria local y no repetición",
+            subtitle = "Estilo del DJ, memoria en la nube y no repetición",
             icon = Icons.Rounded.Tune,
             testTag = "hub_preferences",
             onClick = onOpenPreferences
@@ -170,7 +179,7 @@ fun LibraryHubScreen(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "Administra tu memoria musical local, apps conectadas, preferencias del DJ y permisos.",
+                text = "Administra tu memoria musical sincronizada, apps conectadas, preferencias del DJ y permisos.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextSecondary
             )
@@ -317,7 +326,7 @@ fun PlaylistsScreen(
                     }
                 }
             } else {
-                items(uiState.memory.playlists, key = { it.id }) { pl ->
+                items(uiState.memory.playlists, key = { it.cloudId.ifBlank { it.id.toString() } }) { pl ->
                     Card(
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = DeckSurfaceElevated),
@@ -514,7 +523,7 @@ fun FavoritesScreen(
                         if (uiState.memory.artists.isEmpty()) {
                             item { EmptyMemoryTip("Agrega tus artistas favoritos para que Famous DJ los priorice en sus sesiones.") }
                         } else {
-                            items(uiState.memory.artists, key = { it.id }) { artist ->
+                            items(uiState.memory.artists, key = { it.cloudId.ifBlank { it.id.toString() } }) { artist ->
                                 MemoryRowCard(
                                     title = artist.name,
                                     subtitle = artist.genreHint.ifBlank { "Artista favorito" },
@@ -530,7 +539,7 @@ fun FavoritesScreen(
                         if (uiState.memory.genres.isEmpty()) {
                             item { EmptyMemoryTip("Agrega géneros como Norteño clásico, Banda, Rock en español o 90s.") }
                         } else {
-                            items(uiState.memory.genres, key = { it.id }) { genre ->
+                            items(uiState.memory.genres, key = { it.cloudId.ifBlank { it.id.toString() } }) { genre ->
                                 MemoryRowCard(
                                     title = genre.name,
                                     subtitle = genre.eraHint.ifBlank { "Género favorito" },
@@ -546,7 +555,7 @@ fun FavoritesScreen(
                         if (uiState.memory.tracks.isEmpty()) {
                             item { EmptyMemoryTip("Guarda tus canciones favoritas desde aquí o desde Reproductor actual.") }
                         } else {
-                            items(uiState.memory.tracks, key = { it.id }) { track ->
+                            items(uiState.memory.tracks, key = { it.cloudId.ifBlank { it.id.toString() } }) { track ->
                                 MemoryRowCard(
                                     title = track.title,
                                     subtitle = listOf(track.artist, track.albumOrEra).filter { it.isNotBlank() }.joinToString(" • "),
@@ -750,7 +759,7 @@ fun HistoryScreen(
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val formatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale("es", "MX")) }
+    val formatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("es-MX")) }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -781,10 +790,10 @@ fun HistoryScreen(
         ) {
             if (uiState.memory.history.isEmpty()) {
                 item {
-                    EmptyMemoryTip("El historial está vacío. Activa la memoria en Preferencias para conservar tus solicitudes localmente.")
+                    EmptyMemoryTip("El historial está vacío. Activa la memoria en Preferencias para conservar tus solicitudes en la nube.")
                 }
             } else {
-                items(uiState.memory.history, key = { it.id }) { item ->
+                items(uiState.memory.history, key = { it.cloudId.ifBlank { it.id.toString() } }) { item ->
                     Card(
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = DeckSurface),

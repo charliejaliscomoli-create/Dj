@@ -19,8 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -186,7 +186,7 @@ fun ConnectedAppsScreen(
                                     .weight(1f)
                                     .minimumInteractiveComponentSize()
                             ) {
-                                Icon(Icons.Rounded.OpenInNew, contentDescription = null)
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Abrir app")
                             }
@@ -225,8 +225,8 @@ fun PreferencesScreen(
         ) {
             item {
                 TogglePreferenceCard(
-                    title = "Memoria musical local",
-                    description = "Guarda artistas, géneros, canciones favoritas e historial en tu teléfono para personalizar recomendaciones.",
+                    title = "Memoria musical en la nube",
+                    description = "Guarda artistas, géneros, canciones favoritas e historial en tu cuenta para personalizar recomendaciones.",
                     checked = uiState.settings.memoryEnabled,
                     onCheckedChange = onToggleMemory,
                     tag = "pref_memory_toggle"
@@ -292,7 +292,7 @@ fun PreferencesScreen(
                         .minimumInteractiveComponentSize()
                         .testTag("btn_clear_all_memory")
                 ) {
-                    Text("Eliminar toda la memoria musical local", color = StatusCoral)
+                    Text("Eliminar toda la memoria musical", color = StatusCoral)
                 }
             }
         }
@@ -310,6 +310,9 @@ fun SettingsScreen(
     onOpenNotificationAccess: () -> Unit,
     onResetPreferences: () -> Unit,
     onSignOut: () -> Unit,
+    onToggleNotificationPanel: (Boolean) -> Unit = {},
+    onToggleBackgroundWakeAbril: (Boolean) -> Unit = {},
+    onOpenEqualizer: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Scaffold(
@@ -403,8 +406,44 @@ fun SettingsScreen(
 
             item {
                 TogglePreferenceCard(
+                    title = "Panel de control en notificaciones",
+                    description = "Muestra botones de Anterior, Play/Pausa, Siguiente y \"Abril\" en la barra de notificaciones y pantalla bloqueada.",
+                    checked = uiState.settings.notificationPanelEnabled,
+                    onCheckedChange = onToggleNotificationPanel,
+                    tag = "setting_notification_panel_toggle"
+                )
+            }
+
+            item {
+                TogglePreferenceCard(
+                    title = "Modo Abril en segundo plano",
+                    description = "Escucha la palabra \"Abril\" y responde por voz aunque estés usando otras apps o con la pantalla apagada.",
+                    checked = uiState.settings.backgroundWakeAbrilEnabled,
+                    onCheckedChange = onToggleBackgroundWakeAbril,
+                    tag = "setting_bg_wake_abril_toggle"
+                )
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = onOpenEqualizer,
+                    border = BorderStroke(1.dp, NeonCyanGlow),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .testTag("setting_open_equalizer_btn")
+                ) {
+                    Text(
+                        text = "Abrir Ecualizador IA (${uiState.eqState.activeProfileName})",
+                        color = NeonCyanGlow
+                    )
+                }
+            }
+
+            item {
+                TogglePreferenceCard(
                     title = "Conversación continua visible",
-                    description = "Reactiva la escucha automática cuando el DJ hace una pregunta en la pantalla DJ por voz. Nunca graba en segundo plano.",
+                    description = "Reactiva la escucha automática cuando Abril hace una pregunta en la pantalla DJ por voz.",
                     checked = uiState.settings.continuousConversationEnabled,
                     onCheckedChange = onToggleContinuous,
                     tag = "setting_continuous_toggle"
@@ -512,8 +551,8 @@ fun AboutPermissionsScreen(
             }
             item {
                 InfoSectionCard(
-                    title = "Privacidad del micrófono",
-                    body = "El reconocimiento de voz solo se activa cuando tocas el botón del micrófono o cuando habilitas el modo conversación visible dentro de DJ por voz. No se graban conversaciones en segundo plano ni se almacenan archivos de audio."
+                    title = "Privacidad del micrófono y modo Abril",
+                    body = "Por defecto el micrófono solo se activa al tocar el botón. Si activas explícitamente \"Modo Abril en segundo plano\", se inicia un servicio visible en notificaciones que procesa comandos al decir \"Abril\" sin almacenar grabaciones de audio."
                 )
             }
             item {

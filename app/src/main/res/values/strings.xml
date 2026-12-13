@@ -8,10 +8,10 @@
     <string name="nav_search">Buscar</string>
     <string name="nav_player">Reproductor</string>
     <string name="nav_library">Biblioteca</string>
-    <string name="action_speak">Hablar con Famous DJ</string>
+    <string name="action_speak">Hablar con Abril</string>
     <string name="action_stop_listening">Cancelar escucha</string>
-    <string name="action_stop_speaking">Silenciar DJ</string>
-    <string name="mic_permission_rationale">Famous DJ necesita acceso al micrófono para escuchar tus comandos de voz solo cuando tú lo actives.</string>
+    <string name="action_stop_speaking">Silenciar a Abril</string>
+    <string name="mic_permission_rationale">Abril necesita acceso al micrófono para escuchar tus comandos de voz o responder cuando la llames por su nombre si activas el modo en segundo plano.</string>
     <string name="mic_permission_grant">Permitir micrófono</string>
     <string name="notification_access_title">Acceso a sesión multimedia</string>
     <string name="notification_access_desc">Autoriza el acceso a notificaciones multimedia para leer la canción actual y controlar reproducción directamente cuando la app externa lo permita.</string>

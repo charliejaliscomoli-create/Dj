@@ -21,12 +21,15 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,10 +39,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -58,9 +66,12 @@ import com.example.music.InstalledMusicApp
 import com.example.ui.FamousDjUiState
 import com.example.ui.components.ActionStatusBadge
 import com.example.ui.components.CandidateOptionCard
+import com.example.ui.components.DjErrorBannerCard
+import com.example.ui.components.DjQuickActionsStrip
 import com.example.ui.components.DjStatusPill
 import com.example.ui.components.DjVoiceOrb
 import com.example.ui.components.FamousDjLogo
+import com.example.ui.components.GenreBridgeDialog
 import com.example.ui.components.PlayerChipSelector
 import com.example.ui.components.SoundWaveVisualizer
 import com.example.ui.components.TransportControlBar
@@ -92,14 +103,26 @@ fun HomeScreen(
     onVolumeUp: () -> Unit,
     onLaunchPreset: (DjSessionPreset) -> Unit,
     onSelectCandidate: (DjCandidateOption) -> Unit,
+    onSaveCandidate: (DjCandidateOption) -> Unit,
+    onSaveSetlist: () -> Unit,
     onProposeNextTrack: () -> Unit,
+    onQueryCurrentTrack: () -> Unit,
+    onCuratedSetlist: () -> Unit,
+    onGenreBridge: (String) -> Unit,
+    onTrackStory: () -> Unit,
+    onDismissError: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onNavigateToVoiceDj: () -> Unit,
     onNavigateToHistory: () -> Unit,
     onNavigateToApps: () -> Unit,
     onNavigateToNowPlaying: () -> Unit,
+    onNavigateToEqualizer: () -> Unit = {},
+    onToggleNotificationPanel: (Boolean) -> Unit = {},
+    onToggleBackgroundWakeAbril: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    var showBridgeDialog by remember { mutableStateOf(false) }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -243,10 +266,142 @@ fun HomeScreen(
             }
         }
 
+        // Error banner if mic/AI/cloud sync error is active
+        val visibleError = uiState.aiErrorMessage ?: uiState.cloudSyncError
+        if (!visibleError.isNullOrBlank()) {
+            item {
+                DjErrorBannerCard(
+                    message = visibleError,
+                    onDismiss = onDismissError,
+                    onRetry = if (uiState.aiErrorMessage != null) onRequestMicAndListen else null
+                )
+            }
+        }
+
+        // Quick DJ intelligence actions
+        item {
+            DjQuickActionsStrip(
+                onQueryTrack = onQueryCurrentTrack,
+                onCuratedSetlist = onCuratedSetlist,
+                onOpenGenreBridge = { showBridgeDialog = true },
+                onTrackStory = onTrackStory
+            )
+        }
+
         // Honest action report / permission feedback if present
         uiState.lastActionReport?.let { report ->
             item {
                 ActionStatusBadge(report = report)
+            }
+        }
+
+        // Abril Background + Notification Panel + AI Equalizer deck
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = DeckSurfaceElevated),
+                border = BorderStroke(1.dp, NeonViolet.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                tint = NeonCyanGlow,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Panel de control en notificaciones",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Controles y botón \"Abril\" sobre otras apps y pantalla bloqueada",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = uiState.settings.notificationPanelEnabled,
+                            onCheckedChange = onToggleNotificationPanel,
+                            modifier = Modifier.testTag("home_notification_panel_switch")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Hearing,
+                                contentDescription = null,
+                                tint = NeonVioletBright,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Modo Abril en segundo plano",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Responde al decir \"Abril\" aunque estés en otras apps o con pantalla apagada",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = uiState.settings.backgroundWakeAbrilEnabled,
+                            onCheckedChange = onToggleBackgroundWakeAbril,
+                            modifier = Modifier.testTag("home_bg_wake_abril_switch")
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onNavigateToEqualizer,
+                        border = BorderStroke(1.dp, NeonCyanGlow.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("home_open_equalizer_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Equalizer,
+                            contentDescription = null,
+                            tint = NeonCyanGlow,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Ecualizador IA: ${uiState.eqState.activeProfileName} (${if (uiState.eqState.aiAutoMode) "Auto por canción" else "Manual"})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = TextPrimary
+                        )
+                    }
+                }
             }
         }
 
@@ -393,11 +548,23 @@ fun HomeScreen(
         if (uiState.activeCandidates.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Sugerencias del DJ",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NeonCyanGlow
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Sugerencias del DJ",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NeonCyanGlow
+                        )
+                        TextButton(
+                            onClick = onSaveSetlist,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Text("Guardar set", color = NeonVioletBright)
+                        }
+                    }
                     if (uiState.lastDjReason.isNotBlank()) {
                         Text(
                             text = uiState.lastDjReason,
@@ -408,9 +575,14 @@ fun HomeScreen(
                 }
             }
             items(uiState.activeCandidates) { candidate ->
+                val isFav = uiState.memory.tracks.any {
+                    it.title.equals(candidate.title, ignoreCase = true)
+                }
                 CandidateOptionCard(
                     candidate = candidate,
-                    onSelect = { onSelectCandidate(candidate) }
+                    onSelect = { onSelectCandidate(candidate) },
+                    onFavorite = { onSaveCandidate(candidate) },
+                    isFavorited = isFav
                 )
             }
         }
@@ -457,7 +629,7 @@ fun HomeScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.QueueMusic,
+                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                                         contentDescription = null,
                                         tint = NeonCyanGlow,
                                         modifier = Modifier.size(18.dp)
@@ -566,5 +738,13 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    if (showBridgeDialog) {
+        GenreBridgeDialog(
+            currentMood = uiState.settings.djActiveSessionMood,
+            onSelectTargetGenre = onGenreBridge,
+            onDismiss = { showBridgeDialog = false }
+        )
     }
 }

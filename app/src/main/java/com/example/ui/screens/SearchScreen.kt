@@ -21,10 +21,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -66,6 +68,7 @@ fun SearchScreen(
     onDirectPlayerSearch: (String) -> Unit,
     onSelectPlayer: (InstalledMusicApp) -> Unit,
     onSelectCandidate: (DjCandidateOption) -> Unit,
+    onSaveCandidate: (DjCandidateOption) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var query by remember { mutableStateOf("") }
@@ -122,6 +125,20 @@ fun SearchScreen(
                         contentDescription = null,
                         tint = NeonCyanGlow
                     )
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(
+                            onClick = { query = "" },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Limpiar búsqueda",
+                                tint = TextSecondary
+                            )
+                        }
+                    }
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
@@ -194,16 +211,30 @@ fun SearchScreen(
 
         if (uiState.activeCandidates.isNotEmpty()) {
             item {
-                Text(
-                    text = "Opciones detectadas (elige una para abrir en ${uiState.selectedApp?.displayName ?: "tu app"})",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = NeonCyanGlow
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Opciones detectadas (elige una para abrir en ${uiState.selectedApp?.displayName ?: "tu app"})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = NeonCyanGlow
+                    )
+                    if (uiState.lastDjReason.isNotBlank()) {
+                        Text(
+                            text = uiState.lastDjReason,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextSecondary
+                        )
+                    }
+                }
             }
             items(uiState.activeCandidates) { candidate ->
+                val isFav = uiState.memory.tracks.any {
+                    it.title.equals(candidate.title, ignoreCase = true)
+                }
                 CandidateOptionCard(
                     candidate = candidate,
-                    onSelect = { onSelectCandidate(candidate) }
+                    onSelect = { onSelectCandidate(candidate) },
+                    onFavorite = { onSaveCandidate(candidate) },
+                    isFavorited = isFav
                 )
             }
         }

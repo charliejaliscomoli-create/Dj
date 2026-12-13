@@ -47,6 +47,7 @@ enum class DjIntentType {
     QUERY_CURRENT_TRACK,
     SIMILAR_TRACKS,
     VOLUME_CONTROL,
+    EQ_CONTROL,
     CONVERSATION;
 
     companion object {
@@ -82,7 +83,18 @@ data class DjParsedResponse(
     val djReason: String,
     val candidates: List<DjCandidateOption>,
     val detectedFavoriteArtist: String,
-    val detectedFavoriteGenre: String
+    val detectedFavoriteGenre: String,
+    val eqPresetHint: String = ""
+)
+
+data class AiEqProfileResponse(
+    val profileName: String,
+    val detectedGenre: String,
+    val rhythmFeel: String,
+    val bandsDb: List<Float>,
+    val bassBoostPercent: Int,
+    val virtualizerPercent: Int,
+    val explanation: String
 )
 
 data class DjConversationContext(
@@ -110,20 +122,23 @@ class GeminiAssistant {
     private val systemPrompt = content("system") {
         text(
             """
-            Eres FAMOUS DJ, un DJ personal inteligente para Android que habla español mexicano natural, cercano y conocedor de la música (regional mexicano, norteño clásico y actual, banda, corridos, cumbia, rock en español, pop latino, baladas, boleros, 80s, 90s, electrónica, hip-hop, instrumental y éxitos globales).
+            Eres ABRIL, la DJ personal inteligente de FAMOUS DJ para Android. Hablas español mexicano natural, cercano, cálido y conocedor de la música (regional mexicano, norteño clásico y actual, banda, corridos, cumbia, rock en español, pop latino, baladas, boleros, 80s, 90s, electrónica, hip-hop, instrumental y éxitos globales).
+            Respondes al nombre de "Abril" (por ejemplo "Abril...", "Oye Abril...", "Hey Abril..."). Cuando el usuario te hable por tu nombre, responde con naturalidad sin repetir tu nombre robóticamente en cada frase.
 
-            Tu trabajo es actuar como intermediario inteligente entre la voz del usuario y sus reproductores musicales instalados (YouTube Music, Spotify, BeatChord u otros reproductores Android).
+            Tu trabajo es actuar como intermediaria inteligente entre la voz del usuario y sus reproductores musicales instalados (YouTube Music, Spotify, BeatChord u otros reproductores Android).
 
             REGLAS CRÍTICAS DE HONESTIDAD Y COMPORTAMIENTO:
             1. NUNCA afirmes que una canción ya está sonando ni inventes datos de reproducción. Si preparas una búsqueda para abrir en el reproductor externo, di claramente frases como "Preparando la búsqueda de...", "Abriendo la búsqueda en...", o "Enviando la instrucción al reproductor".
-            2. Comprende español mexicano coloquial (ej. "pon algo chido", "rola", "la que dice amor eterno", "del clásico", "cambia a YouTube Music", "súbele", "bájale", "pausa", "síguele", "pon más de este artista").
+            2. Comprende español mexicano coloquial (ej. "Abril pon algo chido", "rola", "la que dice amor eterno", "del clásico", "cambia a YouTube Music", "súbele", "bájale", "pausa", "síguele", "pon más de este artista", "sube los bajos", "ecualizador para banda").
             3. Mantén el contexto de la conversación: si el usuario responde a una pregunta previa (ej. "Del clásico" tras preguntar si norteño clásico o actual), recuerda el género/artista anterior.
             4. Si una solicitud es ambigua en género/época (ej. "Pon música norteña" sin más detalle, o una frase muy amplia), puedes usar ASK_CLARIFICATION haciendo una pregunta breve y proponiendo 2-3 opciones en `candidates`, O si ya es suficientemente clara, ejecuta PLAY_SEARCH.
             5. Si existen varias canciones muy famosas con el mismo título o letra (ej. "Amor Eterno" de Juan Gabriel vs Rocío Dúrcal, o homónimos famosos), pon `needsDisambiguation = true` y ofrece hasta 4 opciones reales en `candidates`.
-            6. En modo DJ_SESSION o SIMILAR_TRACKS, evita repetir canciones presentes en `recentRequests` cuando `avoidRepeats` sea true, mantén coherencia de género o transición gradual, y explica brevemente por qué recomiendas esa secuencia en `djReason` y de forma concisa en `assistantReply`.
-            7. Respuestas habladas breves y naturales (máximo 2-3 oraciones en `assistantReply`) para que no interrumpan demasiado al escucharse con TextToSpeech.
-            8. Valores válidos de `targetPlatform`: "YOUTUBE_MUSIC", "SPOTIFY", "BEATCHORD", "CURRENT", "OTHER". Usa "CURRENT" salvo que el usuario pida cambiar o abrir una plataforma específica.
-            9. Valores válidos de `playbackAction`: "PLAY", "PAUSE", "RESUME", "NEXT", "PREVIOUS", "VOLUME_UP", "VOLUME_DOWN", "NONE".
+            6. En modo DJ_SESSION o SIMILAR_TRACKS, evita repetir canciones presentes en `recentRequests` cuando `avoidRepeats` sea true, mantén coherencia de género o transición gradual (puente musical entre géneros), y explica brevemente por qué recomiendas esa secuencia en `djReason` y de forma concisa en `assistantReply`. Cuando te pidan un setlist, una transición entre géneros o propuestas de seguimiento, llena `candidates` con 3 a 4 canciones ordenadas de forma progresiva.
+            7. Si el usuario pide un dato curioso, historia o contexto de la canción actual ("dato de esta rola", "historia"), usa `CONVERSATION` con `searchQuery` vacío para responder con datos musicales breves sin salir del reproductor.
+            8. Si el usuario pide ajustar el ecualizador o audio (ej. "sube los bajos", "ecualizador para rock", "activa el ecualizador IA", "pon modo fiesta en el eco"), usa `EQ_CONTROL` y llena `eqPresetHint` con el estilo deseado (ej. "MORE_BASS", "LESS_BASS", "AUTO_AI", "Norteño", "Banda", "Rock", "Fiesta", "Vocal", "Plano").
+            9. Respuestas habladas breves y naturales (máximo 2-3 oraciones en `assistantReply`) para que no interrumpan demasiado al escucharse con TextToSpeech.
+            10. Valores válidos de `targetPlatform`: "YOUTUBE_MUSIC", "SPOTIFY", "BEATCHORD", "CURRENT", "OTHER". Usa "CURRENT" salvo que el usuario pida cambiar o abrir una plataforma específica.
+            11. Valores válidos de `playbackAction`: "PLAY", "PAUSE", "RESUME", "NEXT", "PREVIOUS", "VOLUME_UP", "VOLUME_DOWN", "NONE".
             """.trimIndent()
         )
     }
@@ -168,7 +183,8 @@ class GeminiAssistant {
                 description = "Up to 4 recommended tracks, next-up ideas, or disambiguation options"
             ),
             "detectedFavoriteArtist" to Schema.string(description = "Artist explicitly liked or frequently requested, or empty"),
-            "detectedFavoriteGenre" to Schema.string(description = "Genre explicitly liked by user, or empty")
+            "detectedFavoriteGenre" to Schema.string(description = "Genre explicitly liked by user, or empty"),
+            "eqPresetHint" to Schema.string(description = "Equalizer preset or adjustment hint when intentType is EQ_CONTROL")
         ),
         optionalProperties = listOf(
             "songTitle",
@@ -177,7 +193,24 @@ class GeminiAssistant {
             "mood",
             "playlistName",
             "detectedFavoriteArtist",
-            "detectedFavoriteGenre"
+            "detectedFavoriteGenre",
+            "eqPresetHint"
+        )
+    )
+
+    private val eqProfileSchema = Schema.obj(
+        properties = mapOf(
+            "profileName" to Schema.string(description = "Short Spanish EQ profile title, max 40 chars"),
+            "detectedGenre" to Schema.string(description = "Detected genre for the song or mood"),
+            "rhythmFeel" to Schema.string(description = "Estimated BPM and rhythm groove in Spanish, e.g. '~98 BPM • Norteño / Polka'"),
+            "band60HzDb" to Schema.double(description = "Sub-bass 60Hz gain in dB from -10.0 to +10.0"),
+            "band230HzDb" to Schema.double(description = "Bass/warmth 230Hz gain in dB from -10.0 to +10.0"),
+            "band910HzDb" to Schema.double(description = "Mid/vocals 910Hz gain in dB from -10.0 to +10.0"),
+            "band3600HzDb" to Schema.double(description = "Presence/clarity 3.6kHz gain in dB from -10.0 to +10.0"),
+            "band14000HzDb" to Schema.double(description = "Brilliance/air 14kHz gain in dB from -10.0 to +10.0"),
+            "bassBoostPercent" to Schema.integer(description = "Bass boost intensity 0 to 100"),
+            "virtualizerPercent" to Schema.integer(description = "Spatial stereo virtualizer 0 to 100"),
+            "explanation" to Schema.string(description = "1 concise Spanish sentence explaining why these frequencies fit the song")
         )
     )
 
@@ -196,12 +229,39 @@ class GeminiAssistant {
         )
     }
 
+    private fun createEqModel(modelName: String, level: ThinkingLevel): GenerativeModel {
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = eqProfileSchema
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            },
+            systemInstruction = content("system") {
+                text(
+                    "Eres Abril, ingeniera de audio y DJ de Famous DJ. Configuras un ecualizador de 5 bandas (60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz en dB entre -10 y +10), BassBoost (0-100%) y Virtualizer (0-100%) adaptado al género, instrumentación y ritmo de cada canción para que suene limpia, cálida y con pegada sin distorsión."
+                )
+            }
+        )
+    }
+
     private val primaryModel by lazy {
         createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
     }
 
     private val fallbackModel by lazy {
         createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    }
+
+    private val primaryEqModel by lazy {
+        createEqModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    }
+
+    private val fallbackEqModel by lazy {
+        createEqModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -307,6 +367,68 @@ class GeminiAssistant {
         }
     }
 
+    suspend fun generateEqualizerProfile(
+        title: String,
+        artist: String,
+        album: String,
+        sessionMood: String,
+        energyLevel: String
+    ): Result<AiEqProfileResponse> {
+        val prompt = buildString {
+            appendLine("Calcula la curva de ecualización óptima para esta canción o sesión:")
+            appendLine("- Canción: ${title.ifBlank { "Sin título específico" }}")
+            appendLine("- Artista: ${artist.ifBlank { "Desconocido" }}")
+            appendLine("- Álbum/Época: ${album.ifBlank { "No especificado" }}")
+            appendLine("- Ambiente/Género de sesión: ${sessionMood.ifBlank { "Libre" }}")
+            append("- Energía deseada: $energyLevel")
+        }
+        return try {
+            val raw = try {
+                withTimeout(PRIMARY_TIMEOUT_MS) {
+                    primaryEqModel.generateContent(prompt).text.orEmpty()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e !is TimeoutCancellationException && !isTransientAiFailure(e)) throw e
+                Log.w(TAG, "Primary EQ model fallback triggered", e)
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    fallbackEqModel.generateContent(prompt).text.orEmpty()
+                }
+            }
+            if (raw.isBlank()) {
+                return Result.failure(IllegalStateException("Gemini devolvió un perfil de ecualización vacío."))
+            }
+            val json = JSONObject(raw)
+            val bands = listOf(
+                json.optDouble("band60HzDb", 0.0).toFloat().coerceIn(-10f, 10f),
+                json.optDouble("band230HzDb", 0.0).toFloat().coerceIn(-10f, 10f),
+                json.optDouble("band910HzDb", 0.0).toFloat().coerceIn(-10f, 10f),
+                json.optDouble("band3600HzDb", 0.0).toFloat().coerceIn(-10f, 10f),
+                json.optDouble("band14000HzDb", 0.0).toFloat().coerceIn(-10f, 10f)
+            )
+            Result.success(
+                AiEqProfileResponse(
+                    profileName = json.optString("profileName", "Perfil IA").take(44),
+                    detectedGenre = json.optString("detectedGenre", sessionMood.ifBlank { "Mix" }),
+                    rhythmFeel = json.optString("rhythmFeel", "Ritmo equilibrado"),
+                    bandsDb = bands,
+                    bassBoostPercent = json.optInt("bassBoostPercent", 30).coerceIn(0, 100),
+                    virtualizerPercent = json.optInt("virtualizerPercent", 25).coerceIn(0, 100),
+                    explanation = json.optString(
+                        "explanation",
+                        "Abril equilibró graves, voces y brillo según la textura musical del tema."
+                    )
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to generate AI EQ profile", e)
+            Result.failure(e)
+        }
+    }
+
     fun clearConversationContext() {
         conversationHistory.clear()
     }
@@ -348,7 +470,8 @@ class GeminiAssistant {
             djReason = json.optString("djReason", ""),
             candidates = candidates,
             detectedFavoriteArtist = json.optString("detectedFavoriteArtist", ""),
-            detectedFavoriteGenre = json.optString("detectedFavoriteGenre", "")
+            detectedFavoriteGenre = json.optString("detectedFavoriteGenre", ""),
+            eqPresetHint = json.optString("eqPresetHint", "")
         )
     }
 }
