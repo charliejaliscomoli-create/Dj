@@ -50,6 +50,7 @@ class AbrilDjService : Service() {
     private var standbyLoopActive = false
     private var restartStandbyJob: Job? = null
     private var cachedSettings: UserSettingsState = UserSettingsState()
+    private var activeForegroundType: Int = -1
 
     override fun onCreate() {
         super.onCreate()
@@ -76,7 +77,10 @@ class AbrilDjService : Service() {
                     stopSelfSafely()
                 } else {
                     updateWakeLock(settings.backgroundWakeAbrilEnabled && hasRecordAudioPermission())
-                    promoteOrUpdateForeground(settings.backgroundWakeAbrilEnabled)
+                    promoteOrUpdateForeground(
+                        bgWakeRequested = settings.backgroundWakeAbrilEnabled,
+                        forceForegroundCall = false
+                    )
                     syncStandbyLoop(settings.backgroundWakeAbrilEnabled)
                 }
             }
@@ -169,6 +173,7 @@ class AbrilDjService : Service() {
             )
             return
         }
+        promoteOrUpdateForeground(bgWakeRequested = true, forceForegroundCall = true)
         restartStandbyJob?.cancel()
         coordinator.voiceEngine.cancelListening()
         coordinator.voiceEngine.startListening(
@@ -296,7 +301,10 @@ class AbrilDjService : Service() {
         }
     }
 
-    private fun promoteOrUpdateForeground(bgWakeRequested: Boolean) {
+    private fun promoteOrUpdateForeground(
+        bgWakeRequested: Boolean,
+        forceForegroundCall: Boolean = false
+    ) {
         val notification = buildControlNotification()
         var fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -307,8 +315,14 @@ class AbrilDjService : Service() {
             fgType = fgType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
 
+        if (!forceForegroundCall && activeForegroundType == fgType) {
+            updateNotificationNow(notification)
+            return
+        }
+
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+            activeForegroundType = fgType
         } catch (err: SecurityException) {
             Log.w(TAG, "Mic FGS denied; falling back to mediaPlayback foreground service", err)
             fallbackMediaPlaybackForeground(notification)
@@ -335,12 +349,13 @@ class AbrilDjService : Service() {
         }
         runCatching {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, mediaType)
+            activeForegroundType = mediaType
         }
     }
 
-    private fun updateNotificationNow() {
+    private fun updateNotificationNow(prebuilt: Notification? = null) {
         runCatching {
-            notificationManager.notify(NOTIFICATION_ID, buildControlNotification())
+            notificationManager.notify(NOTIFICATION_ID, prebuilt ?: buildControlNotification())
         }
     }
 
@@ -414,7 +429,7 @@ class AbrilDjService : Service() {
         }.getOrNull()
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher_round)
+            .setSmallIcon(R.drawable.ic_notif_abril_small)
             .setContentTitle(title)
             .setContentText("$subtitle • ${eq.activeProfileName}")
             .setContentIntent(openAppIntent)

@@ -16,4 +16,15 @@
     <string name="notification_access_title">Acceso a sesión multimedia</string>
     <string name="notification_access_desc">Autoriza el acceso a notificaciones multimedia para leer la canción actual y controlar reproducción directamente cuando la app externa lo permita.</string>
     <string name="notification_access_button">Autorizar en Ajustes</string>
+    <string name="notif_default_title">Abril lista</string>
+    <string name="notif_default_subtitle">EQ IA activo</string>
+    <string name="notif_exp_default_subtitle">Di Abril para pedir música</string>
+    <string name="notif_exp_default_eq">Ecualizador IA: Equilibrado Studio</string>
+    <string name="notif_close">Cerrar</string>
+    <string name="notif_eq_ia">EQ IA</string>
+    <string name="notif_abril">Abril</string>
+    <string name="notif_prev_desc">Canción anterior</string>
+    <string name="notif_play_pause_desc">Reproducir o pausar</string>
+    <string name="notif_next_desc">Siguiente canción</string>
+    <string name="notif_speak_abril_desc">Hablar con Abril</string>
 </resources>

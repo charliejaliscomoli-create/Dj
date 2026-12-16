@@ -24,7 +24,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Abril lista"
+                android:text="@string/notif_default_title"
                 android:textColor="#FFFFFF"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -35,7 +35,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Di Abril para pedir música"
+                android:text="@string/notif_exp_default_subtitle"
                 android:textColor="#B8C4E0"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -44,11 +44,11 @@
             android:id="@+id/notif_btn_close"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:paddingLeft="10dp"
+            android:paddingStart="10dp"
             android:paddingTop="6dp"
-            android:paddingRight="6dp"
+            android:paddingEnd="6dp"
             android:paddingBottom="6dp"
-            android:text="Cerrar"
+            android:text="@string/notif_close"
             android:textColor="#9AA6C8"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -61,7 +61,7 @@
         android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Ecualizador IA: Equilibrado Studio"
+        android:text="@string/notif_exp_default_eq"
         android:textColor="#00F5D4"
         android:textSize="12sp" />
 
@@ -77,7 +77,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="@android:color/transparent"
-            android:contentDescription="Canción anterior"
+            android:contentDescription="@string/notif_prev_desc"
             android:scaleType="centerInside"
             android:src="@drawable/ic_notif_previous" />
 
@@ -86,7 +86,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="@android:color/transparent"
-            android:contentDescription="Reproducir o pausar"
+            android:contentDescription="@string/notif_play_pause_desc"
             android:scaleType="centerInside"
             android:src="@drawable/ic_notif_play" />
 
@@ -95,7 +95,7 @@
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="@android:color/transparent"
-            android:contentDescription="Siguiente canción"
+            android:contentDescription="@string/notif_next_desc"
             android:scaleType="centerInside"
             android:src="@drawable/ic_notif_next" />
 
@@ -103,12 +103,12 @@
             android:id="@+id/notif_exp_btn_eq_auto"
             android:layout_width="0dp"
             android:layout_height="40dp"
-            android:layout_marginLeft="6dp"
-            android:layout_marginRight="6dp"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
             android:gravity="center"
             android:maxLines="1"
-            android:text="EQ IA"
+            android:text="@string/notif_eq_ia"
             android:textColor="#B8C4E0"
             android:textSize="12sp"
             android:textStyle="bold" />
@@ -120,8 +120,8 @@
             android:background="@drawable/bg_notif_abril_pill"
             android:gravity="center"
             android:orientation="horizontal"
-            android:paddingLeft="12dp"
-            android:paddingRight="14dp">
+            android:paddingStart="12dp"
+            android:paddingEnd="14dp">
 
             <ImageView
                 android:layout_width="18dp"
@@ -132,8 +132,8 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginLeft="6dp"
-                android:text="Abril"
+                android:layout_marginStart="6dp"
+                android:text="@string/notif_abril"
                 android:textColor="#08101C"
                 android:textSize="13sp"
                 android:textStyle="bold" />

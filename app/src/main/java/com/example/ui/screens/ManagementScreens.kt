@@ -57,6 +57,7 @@ import com.example.ui.theme.StatusCoral
 import com.example.ui.theme.StatusEmerald
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.util.Locale
 
 @Composable
 fun ConnectedAppsScreen(
@@ -391,7 +392,7 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "Velocidad de voz del DJ (${String.format("%.2fx", uiState.settings.voiceSpeechRate)})",
+                            text = "Velocidad de voz del DJ (${String.format(Locale.US, "%.2fx", uiState.settings.voiceSpeechRate)})",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary
                         )

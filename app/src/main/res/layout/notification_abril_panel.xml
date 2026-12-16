@@ -5,9 +5,9 @@
     android:background="@drawable/bg_notif_studio_surface"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingLeft="12dp"
+    android:paddingStart="12dp"
     android:paddingTop="8dp"
-    android:paddingRight="10dp"
+    android:paddingEnd="10dp"
     android:paddingBottom="8dp">
 
     <LinearLayout
@@ -15,7 +15,8 @@
         android:layout_height="wrap_content"
         android:layout_weight="1"
         android:orientation="vertical"
-        android:paddingRight="8dp">
+        android:paddingStart="0dp"
+        android:paddingEnd="8dp">
 
         <TextView
             android:id="@+id/notif_track_title"
@@ -23,7 +24,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Abril lista"
+            android:text="@string/notif_default_title"
             android:textColor="#FFFFFF"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -34,7 +35,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="EQ IA activo"
+            android:text="@string/notif_default_subtitle"
             android:textColor="#B8C4E0"
             android:textSize="12sp" />
     </LinearLayout>
@@ -44,7 +45,7 @@
         android:layout_width="40dp"
         android:layout_height="40dp"
         android:background="@android:color/transparent"
-        android:contentDescription="Canción anterior"
+        android:contentDescription="@string/notif_prev_desc"
         android:scaleType="centerInside"
         android:src="@drawable/ic_notif_previous" />
 
@@ -53,7 +54,7 @@
         android:layout_width="42dp"
         android:layout_height="42dp"
         android:background="@android:color/transparent"
-        android:contentDescription="Reproducir o pausar"
+        android:contentDescription="@string/notif_play_pause_desc"
         android:scaleType="centerInside"
         android:src="@drawable/ic_notif_play" />
 
@@ -62,7 +63,7 @@
         android:layout_width="40dp"
         android:layout_height="40dp"
         android:background="@android:color/transparent"
-        android:contentDescription="Siguiente canción"
+        android:contentDescription="@string/notif_next_desc"
         android:scaleType="centerInside"
         android:src="@drawable/ic_notif_next" />
 
@@ -70,9 +71,9 @@
         android:id="@+id/notif_btn_abril"
         android:layout_width="40dp"
         android:layout_height="40dp"
-        android:layout_marginLeft="4dp"
+        android:layout_marginStart="4dp"
         android:background="@drawable/bg_notif_abril_pill"
-        android:contentDescription="Hablar con Abril"
+        android:contentDescription="@string/notif_speak_abril_desc"
         android:padding="8dp"
         android:scaleType="centerInside"
         android:src="@drawable/ic_notif_mic_abril" />

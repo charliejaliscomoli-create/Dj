@@ -65,6 +65,7 @@ import com.example.ui.theme.StatusEmerald
 import com.example.ui.theme.StudioMidnight
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -320,7 +321,7 @@ fun EqualizerScreen(
                         eqState.bandLevelsDb.forEachIndexed { idx, db ->
                             val freqHz = eqState.bandFrequenciesHz.getOrElse(idx) { 1000 }
                             val freqLabel = if (freqHz >= 1000) {
-                                "${(freqHz / 1000f).let { if (it % 1f == 0f) it.toInt().toString() else String.format("%.1f", it) }} kHz"
+                                "${(freqHz / 1000f).let { if (it % 1f == 0f) it.toInt().toString() else String.format(Locale.US, "%.1f", it) }} kHz"
                             } else {
                                 "$freqHz Hz"
                             }
@@ -335,7 +336,7 @@ fun EqualizerScreen(
                                         color = TextPrimary
                                     )
                                     Text(
-                                        text = "${if (db >= 0f) "+" else ""}${String.format("%.1f", db)} dB",
+                                        text = "${if (db >= 0f) "+" else ""}${String.format(Locale.US, "%.1f", db)} dB",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                         color = NeonCyanGlow
                                     )

@@ -439,7 +439,7 @@ fun PlaylistsScreen(
                                     current.copy(
                                         name = name.trim(),
                                         moodOrGenre = mood.trim(),
-                                        searchQuery = "$name $mood".trim()
+                                        searchQuery = "${name.trim()} ${mood.trim()}".trim()
                                     )
                                 )
                             }
