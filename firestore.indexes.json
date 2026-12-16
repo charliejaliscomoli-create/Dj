@@ -1,0 +1,45 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "request_history",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "targetAppName", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "request_history",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "genreTag", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "preferred_playlists",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "preferredPlatform", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "favorite_tracks",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "artist", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "favorite_artists",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "genreHint", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

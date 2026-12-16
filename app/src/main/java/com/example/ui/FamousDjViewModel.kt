@@ -9,11 +9,18 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.DjCandidateOption
 import com.example.audio.EqPreset
 import com.example.audio.EqualizerUiState
+import com.example.data.CloudFavoriteArtist
+import com.example.data.CloudFavoriteGenre
+import com.example.data.CloudFavoriteTrack
+import com.example.data.CloudPreferredPlaylist
+import com.example.data.CloudRequestHistoryItem
+import com.example.data.CloudUserProfile
 import com.example.data.FamousDatabase
 import com.example.data.FavoriteArtistEntity
 import com.example.data.FavoriteGenreEntity
 import com.example.data.FavoriteTrackEntity
 import com.example.data.FirestoreMusicRepository
+import com.example.data.FirestorePage
 import com.example.data.MusicMemory
 import com.example.data.MusicMemorySnapshot
 import com.example.data.PreferredPlaylistEntity
@@ -29,8 +36,10 @@ import com.example.service.AbrilDjService
 import com.example.service.AbrilEngineCoordinator
 import com.example.voice.AbrilWakeParser
 import com.example.voice.VoiceListeningState
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +49,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -64,6 +75,20 @@ data class DjChatMessage(
     val isError: Boolean = false
 )
 
+data class CloudPaginationState(
+    val hasMoreArtists: Boolean = false,
+    val hasMoreGenres: Boolean = false,
+    val hasMoreTracks: Boolean = false,
+    val hasMorePlaylists: Boolean = false,
+    val hasMoreHistory: Boolean = false,
+    val isLoadingMoreArtists: Boolean = false,
+    val isLoadingMoreGenres: Boolean = false,
+    val isLoadingMoreTracks: Boolean = false,
+    val isLoadingMorePlaylists: Boolean = false,
+    val isLoadingMoreHistory: Boolean = false,
+    val historyAppFilter: String? = null
+)
+
 data class FamousDjUiState(
     val greeting: String = "Hola, soy Abril",
     val userEmail: String = "",
@@ -85,6 +110,7 @@ data class FamousDjUiState(
     val isNotificationPanelActive: Boolean = false,
     val isAbrilBackgroundListening: Boolean = false,
     val memory: MusicMemorySnapshot = MusicMemorySnapshot(),
+    val cloudPagination: CloudPaginationState = CloudPaginationState(),
     val sessionPresets: List<DjSessionPreset> = emptyList(),
     val hasMicPermission: Boolean = false,
     val hasNotificationAccess: Boolean = false,
@@ -121,6 +147,28 @@ class FamousDjViewModel(
     private val _sleepTimerRemainingSec = MutableStateFlow<Int?>(null)
     private var sleepTimerJob: Job? = null
 
+    private var hasRemoteProfile: Boolean? = null
+    private var remoteProfileState: CloudUserProfile? = null
+
+    private val _historyAppFilter = MutableStateFlow<String?>(null)
+    private val _olderArtists = MutableStateFlow<List<CloudFavoriteArtist>>(emptyList())
+    private val _olderGenres = MutableStateFlow<List<CloudFavoriteGenre>>(emptyList())
+    private val _olderTracks = MutableStateFlow<List<CloudFavoriteTrack>>(emptyList())
+    private val _olderPlaylists = MutableStateFlow<List<CloudPreferredPlaylist>>(emptyList())
+    private val _olderHistory = MutableStateFlow<List<CloudRequestHistoryItem>>(emptyList())
+
+    private val _paginationMeta = MutableStateFlow(CloudPaginationState())
+    private var artistsNextCursor: DocumentSnapshot? = null
+    private var artistsHasMoreOverride: Boolean? = null
+    private var genresNextCursor: DocumentSnapshot? = null
+    private var genresHasMoreOverride: Boolean? = null
+    private var tracksNextCursor: DocumentSnapshot? = null
+    private var tracksHasMoreOverride: Boolean? = null
+    private var playlistsNextCursor: DocumentSnapshot? = null
+    private var playlistsHasMoreOverride: Boolean? = null
+    private var historyNextCursor: DocumentSnapshot? = null
+    private var historyHasMoreOverride: Boolean? = null
+
     private val settingsStateFlow = coordinator.settingsFlow
 
     private fun <T> Flow<T>.safeCloudStream(fallback: T): Flow<T> = catch { error ->
@@ -134,13 +182,111 @@ class FamousDjViewModel(
         emit(fallback)
     }
 
-    private val cloudMemoryFlow: StateFlow<MusicMemorySnapshot> = combine(
-        firestoreRepository.observeFavoriteArtists(currentUserId).safeCloudStream(emptyList()),
-        firestoreRepository.observeFavoriteGenres(currentUserId).safeCloudStream(emptyList()),
-        firestoreRepository.observeFavoriteTracks(currentUserId).safeCloudStream(emptyList()),
-        firestoreRepository.observePreferredPlaylists(currentUserId).safeCloudStream(emptyList()),
-        firestoreRepository.observeRequestHistory(currentUserId).safeCloudStream(emptyList())
+    private val liveArtistsPageFlow = firestoreRepository.observeFavoriteArtistsPage(currentUserId)
+        .onEach { page ->
+            if (_olderArtists.value.isEmpty()) {
+                artistsNextCursor = page.lastCursor
+                artistsHasMoreOverride = null
+            }
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreArtists = artistsHasMoreOverride ?: page.hasMore
+            )
+        }
+        .safeCloudStream(FirestorePage())
+
+    private val liveGenresPageFlow = firestoreRepository.observeFavoriteGenresPage(currentUserId)
+        .onEach { page ->
+            if (_olderGenres.value.isEmpty()) {
+                genresNextCursor = page.lastCursor
+                genresHasMoreOverride = null
+            }
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreGenres = genresHasMoreOverride ?: page.hasMore
+            )
+        }
+        .safeCloudStream(FirestorePage())
+
+    private val liveTracksPageFlow = firestoreRepository.observeFavoriteTracksPage(currentUserId)
+        .onEach { page ->
+            if (_olderTracks.value.isEmpty()) {
+                tracksNextCursor = page.lastCursor
+                tracksHasMoreOverride = null
+            }
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreTracks = tracksHasMoreOverride ?: page.hasMore
+            )
+        }
+        .safeCloudStream(FirestorePage())
+
+    private val livePlaylistsPageFlow = firestoreRepository.observePreferredPlaylistsPage(currentUserId)
+        .onEach { page ->
+            if (_olderPlaylists.value.isEmpty()) {
+                playlistsNextCursor = page.lastCursor
+                playlistsHasMoreOverride = null
+            }
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMorePlaylists = playlistsHasMoreOverride ?: page.hasMore
+            )
+        }
+        .safeCloudStream(FirestorePage())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val liveHistoryPageFlow = _historyAppFilter
+        .flatMapLatest { appFilter ->
+            firestoreRepository.observeRequestHistoryPage(
+                userId = currentUserId,
+                targetAppNameFilter = appFilter
+            )
+        }
+        .onEach { page ->
+            if (_olderHistory.value.isEmpty()) {
+                historyNextCursor = page.lastCursor
+                historyHasMoreOverride = null
+            }
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreHistory = historyHasMoreOverride ?: page.hasMore,
+                historyAppFilter = _historyAppFilter.value
+            )
+        }
+        .safeCloudStream(FirestorePage())
+
+    private val livePagesFlow = combine(
+        liveArtistsPageFlow,
+        liveGenresPageFlow,
+        liveTracksPageFlow,
+        livePlaylistsPageFlow,
+        liveHistoryPageFlow
     ) { artists, genres, tracks, playlists, history ->
+        listOf(artists, genres, tracks, playlists, history)
+    }
+
+    private val olderPagesFlow = combine(
+        _olderArtists,
+        _olderGenres,
+        _olderTracks,
+        _olderPlaylists,
+        _olderHistory
+    ) { artists, genres, tracks, playlists, history ->
+        listOf(artists, genres, tracks, playlists, history)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private val cloudMemoryFlow: StateFlow<MusicMemorySnapshot> = combine(
+        livePagesFlow,
+        olderPagesFlow
+    ) { live, older ->
+        val artistsPage = live[0] as FirestorePage<CloudFavoriteArtist>
+        val genresPage = live[1] as FirestorePage<CloudFavoriteGenre>
+        val tracksPage = live[2] as FirestorePage<CloudFavoriteTrack>
+        val playlistsPage = live[3] as FirestorePage<CloudPreferredPlaylist>
+        val historyPage = live[4] as FirestorePage<CloudRequestHistoryItem>
+
+        val artists = (artistsPage.items + (older[0] as List<CloudFavoriteArtist>)).distinctBy { it.id }
+        val genres = (genresPage.items + (older[1] as List<CloudFavoriteGenre>)).distinctBy { it.id }
+        val tracks = (tracksPage.items + (older[2] as List<CloudFavoriteTrack>)).distinctBy { it.id }
+        val playlists = (playlistsPage.items + (older[3] as List<CloudPreferredPlaylist>)).distinctBy { it.id }
+        val history = (historyPage.items + (older[4] as List<CloudRequestHistoryItem>)).distinctBy { it.id }
+
         _cloudSyncError.value = null
         MusicMemorySnapshot(
             artists = artists.map {
@@ -230,7 +376,8 @@ class FamousDjViewModel(
         _hasNotificationAccess,
         coordinator.isAiBusy,
         coordinator.aiErrorMessage,
-        _cloudSyncError
+        _cloudSyncError,
+        _paginationMeta
     ) { array ->
         array
     }
@@ -271,6 +418,7 @@ class FamousDjViewModel(
         val aiBusy = p3[4] as Boolean
         val aiError = p3[5] as String?
         val cloudError = p3[6] as String?
+        val pagination = p3[7] as CloudPaginationState
 
         val voiceErr = p4[0] as String?
         val timerSec = p4[1] as Int?
@@ -312,6 +460,7 @@ class FamousDjViewModel(
             isNotificationPanelActive = serviceRunning && (settings.notificationPanelEnabled || settings.backgroundWakeAbrilEnabled),
             isAbrilBackgroundListening = serviceRunning && settings.backgroundWakeAbrilEnabled && micGranted && (standby || vState == VoiceListeningState.LISTENING),
             memory = memory,
+            cloudPagination = pagination,
             sessionPresets = playlistManager.djSessionPresets,
             hasMicPermission = micGranted,
             hasNotificationAccess = notifGranted,
@@ -341,50 +490,65 @@ class FamousDjViewModel(
         viewModelScope.launch {
             coordinator.memoryEvents.collect { evt ->
                 val snapshot = cloudMemoryFlow.value
-                if (evt.detectedFavoriteArtist.isNotBlank() &&
-                    snapshot.artists.none { it.name.equals(evt.detectedFavoriteArtist, ignoreCase = true) }
-                ) {
-                    handleMutationResult(
-                        firestoreRepository.addFavoriteArtist(evt.detectedFavoriteArtist, evt.genreTag)
-                    )
+                val newArtist = evt.detectedFavoriteArtist.takeIf { artistName ->
+                    artistName.isNotBlank() &&
+                        snapshot.artists.none { it.name.equals(artistName, ignoreCase = true) }
                 }
-                if (evt.detectedFavoriteGenre.isNotBlank() &&
-                    snapshot.genres.none { it.name.equals(evt.detectedFavoriteGenre, ignoreCase = true) }
-                ) {
-                    handleMutationResult(
-                        firestoreRepository.addFavoriteGenre(evt.detectedFavoriteGenre, evt.decadeOrEra)
-                    )
+                val newGenre = evt.detectedFavoriteGenre.takeIf { genreName ->
+                    genreName.isNotBlank() &&
+                        snapshot.genres.none { it.name.equals(genreName, ignoreCase = true) }
                 }
                 handleMutationResult(
-                    firestoreRepository.recordRequest(
+                    firestoreRepository.recordDjTurnBatch(
                         userPrompt = evt.userPrompt,
                         djReply = evt.djReply,
                         resolvedQuery = evt.resolvedQuery,
                         targetAppName = evt.targetAppName,
                         actionStatusLabel = evt.actionStatusLabel,
-                        genreTag = evt.genreTag
+                        genreTag = evt.genreTag,
+                        newFavoriteArtistName = newArtist,
+                        newFavoriteGenreName = newGenre,
+                        decadeOrEra = evt.decadeOrEra
                     )
                 )
             }
         }
         viewModelScope.launch {
             coordinator.profileCloudSyncRequested.collect { settings ->
-                handleMutationResult(firestoreRepository.syncUserProfile(settings))
+                syncProfileToCloud(settings)
             }
         }
         viewModelScope.launch {
             firestoreRepository.observeProfile(currentUserId)
                 .safeCloudStream(null)
                 .collect { cloudProfile ->
+                    hasRemoteProfile = cloudProfile != null
+                    remoteProfileState = cloudProfile
                     if (cloudProfile != null) {
-                        userPreferences.setDefaultPlayerPackage(cloudProfile.defaultPlayerPackage)
-                        userPreferences.setDjEnergyLevel(cloudProfile.djEnergyLevel)
-                        userPreferences.setDjActiveSessionMood(cloudProfile.djActiveSessionMood)
-                        userPreferences.setMemoryEnabled(cloudProfile.memoryEnabled)
-                        userPreferences.setDjExplainRecommendations(cloudProfile.djExplainRecommendations)
-                        userPreferences.setDjAvoidRepeats(cloudProfile.djAvoidRepeats)
+                        val current = settingsStateFlow.value
+                        if (current.defaultPlayerPackage != cloudProfile.defaultPlayerPackage) {
+                            userPreferences.setDefaultPlayerPackage(cloudProfile.defaultPlayerPackage)
+                        }
+                        if (current.djEnergyLevel != cloudProfile.djEnergyLevel) {
+                            userPreferences.setDjEnergyLevel(cloudProfile.djEnergyLevel)
+                        }
+                        if (current.djActiveSessionMood != cloudProfile.djActiveSessionMood) {
+                            userPreferences.setDjActiveSessionMood(cloudProfile.djActiveSessionMood)
+                        }
+                        if (current.memoryEnabled != cloudProfile.memoryEnabled) {
+                            userPreferences.setMemoryEnabled(cloudProfile.memoryEnabled)
+                        }
+                        if (current.djExplainRecommendations != cloudProfile.djExplainRecommendations) {
+                            userPreferences.setDjExplainRecommendations(cloudProfile.djExplainRecommendations)
+                        }
+                        if (current.djAvoidRepeats != cloudProfile.djAvoidRepeats) {
+                            userPreferences.setDjAvoidRepeats(cloudProfile.djAvoidRepeats)
+                        }
                     } else {
-                        firestoreRepository.syncUserProfile(settingsStateFlow.value)
+                        firestoreRepository.syncUserProfile(
+                            settings = settingsStateFlow.value,
+                            knownProfileExists = false
+                        )
                     }
                 }
         }
@@ -882,6 +1046,9 @@ class FamousDjViewModel(
     fun updateFavoriteArtist(entity: FavoriteArtistEntity) = viewModelScope.launch {
         val docId = entity.cloudId
         if (docId.isNotBlank()) {
+            _olderArtists.value = _olderArtists.value.map {
+                if (it.id == docId) it.copy(name = entity.name, genreHint = entity.genreHint) else it
+            }
             handleMutationResult(firestoreRepository.updateFavoriteArtist(docId, entity.name, entity.genreHint))
         }
     }
@@ -889,6 +1056,7 @@ class FamousDjViewModel(
     fun deleteFavoriteArtist(id: Long) = viewModelScope.launch {
         val docId = cloudMemoryFlow.value.artists.firstOrNull { it.id == id }?.cloudId.orEmpty()
         if (docId.isNotBlank()) {
+            _olderArtists.value = _olderArtists.value.filterNot { it.id == docId }
             handleMutationResult(firestoreRepository.deleteFavoriteArtist(docId))
         }
     }
@@ -900,6 +1068,9 @@ class FamousDjViewModel(
     fun updateFavoriteGenre(entity: FavoriteGenreEntity) = viewModelScope.launch {
         val docId = entity.cloudId
         if (docId.isNotBlank()) {
+            _olderGenres.value = _olderGenres.value.map {
+                if (it.id == docId) it.copy(name = entity.name, eraHint = entity.eraHint) else it
+            }
             handleMutationResult(firestoreRepository.updateFavoriteGenre(docId, entity.name, entity.eraHint))
         }
     }
@@ -907,6 +1078,7 @@ class FamousDjViewModel(
     fun deleteFavoriteGenre(id: Long) = viewModelScope.launch {
         val docId = cloudMemoryFlow.value.genres.firstOrNull { it.id == id }?.cloudId.orEmpty()
         if (docId.isNotBlank()) {
+            _olderGenres.value = _olderGenres.value.filterNot { it.id == docId }
             handleMutationResult(firestoreRepository.deleteFavoriteGenre(docId))
         }
     }
@@ -925,6 +1097,16 @@ class FamousDjViewModel(
     fun updateFavoriteTrack(entity: FavoriteTrackEntity) = viewModelScope.launch {
         val docId = entity.cloudId
         if (docId.isNotBlank()) {
+            _olderTracks.value = _olderTracks.value.map {
+                if (it.id == docId) {
+                    it.copy(
+                        title = entity.title,
+                        artist = entity.artist,
+                        albumOrEra = entity.albumOrEra,
+                        searchQuery = entity.searchQuery
+                    )
+                } else it
+            }
             handleMutationResult(
                 firestoreRepository.updateFavoriteTrack(
                     docId = docId,
@@ -940,6 +1122,7 @@ class FamousDjViewModel(
     fun deleteFavoriteTrack(id: Long) = viewModelScope.launch {
         val docId = cloudMemoryFlow.value.tracks.firstOrNull { it.id == id }?.cloudId.orEmpty()
         if (docId.isNotBlank()) {
+            _olderTracks.value = _olderTracks.value.filterNot { it.id == docId }
             handleMutationResult(firestoreRepository.deleteFavoriteTrack(docId))
         }
     }
@@ -958,6 +1141,16 @@ class FamousDjViewModel(
     fun updatePreferredPlaylist(entity: PreferredPlaylistEntity) = viewModelScope.launch {
         val docId = entity.cloudId
         if (docId.isNotBlank()) {
+            _olderPlaylists.value = _olderPlaylists.value.map {
+                if (it.id == docId) {
+                    it.copy(
+                        name = entity.name,
+                        moodOrGenre = entity.moodOrGenre,
+                        searchQuery = entity.searchQuery,
+                        preferredPlatform = entity.preferredPlatform
+                    )
+                } else it
+            }
             handleMutationResult(
                 firestoreRepository.updatePreferredPlaylist(
                     docId = docId,
@@ -973,6 +1166,7 @@ class FamousDjViewModel(
     fun deletePreferredPlaylist(id: Long) = viewModelScope.launch {
         val docId = cloudMemoryFlow.value.playlists.firstOrNull { it.id == id }?.cloudId.orEmpty()
         if (docId.isNotBlank()) {
+            _olderPlaylists.value = _olderPlaylists.value.filterNot { it.id == docId }
             handleMutationResult(firestoreRepository.deletePreferredPlaylist(docId))
         }
     }
@@ -1044,19 +1238,156 @@ class FamousDjViewModel(
         }
     }
 
+    fun setHistoryAppFilter(appName: String?) {
+        val clean = appName?.takeIf { it.isNotBlank() }
+        if (_historyAppFilter.value == clean) return
+        _olderHistory.value = emptyList()
+        historyNextCursor = null
+        historyHasMoreOverride = null
+        _paginationMeta.value = _paginationMeta.value.copy(
+            historyAppFilter = clean,
+            hasMoreHistory = false,
+            isLoadingMoreHistory = false
+        )
+        _historyAppFilter.value = clean
+    }
+
+    fun loadMoreArtists() = viewModelScope.launch {
+        val cursor = artistsNextCursor ?: return@launch
+        if (_paginationMeta.value.isLoadingMoreArtists || !_paginationMeta.value.hasMoreArtists) return@launch
+        _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreArtists = true)
+        val res = firestoreRepository.loadMoreFavoriteArtists(currentUserId, cursor)
+        res.onSuccess { page ->
+            _olderArtists.value = (_olderArtists.value + page.items).distinctBy { it.id }
+            artistsNextCursor = page.lastCursor
+            artistsHasMoreOverride = page.hasMore
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreArtists = page.hasMore,
+                isLoadingMoreArtists = false
+            )
+            _cloudSyncError.value = null
+        }.onFailure { err ->
+            _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreArtists = false)
+            _cloudSyncError.value = err.localizedMessage ?: "Error al cargar más artistas."
+        }
+    }
+
+    fun loadMoreGenres() = viewModelScope.launch {
+        val cursor = genresNextCursor ?: return@launch
+        if (_paginationMeta.value.isLoadingMoreGenres || !_paginationMeta.value.hasMoreGenres) return@launch
+        _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreGenres = true)
+        val res = firestoreRepository.loadMoreFavoriteGenres(currentUserId, cursor)
+        res.onSuccess { page ->
+            _olderGenres.value = (_olderGenres.value + page.items).distinctBy { it.id }
+            genresNextCursor = page.lastCursor
+            genresHasMoreOverride = page.hasMore
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreGenres = page.hasMore,
+                isLoadingMoreGenres = false
+            )
+            _cloudSyncError.value = null
+        }.onFailure { err ->
+            _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreGenres = false)
+            _cloudSyncError.value = err.localizedMessage ?: "Error al cargar más géneros."
+        }
+    }
+
+    fun loadMoreTracks() = viewModelScope.launch {
+        val cursor = tracksNextCursor ?: return@launch
+        if (_paginationMeta.value.isLoadingMoreTracks || !_paginationMeta.value.hasMoreTracks) return@launch
+        _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreTracks = true)
+        val res = firestoreRepository.loadMoreFavoriteTracks(currentUserId, cursor)
+        res.onSuccess { page ->
+            _olderTracks.value = (_olderTracks.value + page.items).distinctBy { it.id }
+            tracksNextCursor = page.lastCursor
+            tracksHasMoreOverride = page.hasMore
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreTracks = page.hasMore,
+                isLoadingMoreTracks = false
+            )
+            _cloudSyncError.value = null
+        }.onFailure { err ->
+            _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreTracks = false)
+            _cloudSyncError.value = err.localizedMessage ?: "Error al cargar más canciones."
+        }
+    }
+
+    fun loadMorePlaylists() = viewModelScope.launch {
+        val cursor = playlistsNextCursor ?: return@launch
+        if (_paginationMeta.value.isLoadingMorePlaylists || !_paginationMeta.value.hasMorePlaylists) return@launch
+        _paginationMeta.value = _paginationMeta.value.copy(isLoadingMorePlaylists = true)
+        val res = firestoreRepository.loadMorePreferredPlaylists(currentUserId, cursor)
+        res.onSuccess { page ->
+            _olderPlaylists.value = (_olderPlaylists.value + page.items).distinctBy { it.id }
+            playlistsNextCursor = page.lastCursor
+            playlistsHasMoreOverride = page.hasMore
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMorePlaylists = page.hasMore,
+                isLoadingMorePlaylists = false
+            )
+            _cloudSyncError.value = null
+        }.onFailure { err ->
+            _paginationMeta.value = _paginationMeta.value.copy(isLoadingMorePlaylists = false)
+            _cloudSyncError.value = err.localizedMessage ?: "Error al cargar más playlists."
+        }
+    }
+
+    fun loadMoreHistory() = viewModelScope.launch {
+        val cursor = historyNextCursor ?: return@launch
+        if (_paginationMeta.value.isLoadingMoreHistory || !_paginationMeta.value.hasMoreHistory) return@launch
+        _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreHistory = true)
+        val res = firestoreRepository.loadMoreRequestHistory(
+            userId = currentUserId,
+            cursor = cursor,
+            targetAppNameFilter = _historyAppFilter.value
+        )
+        res.onSuccess { page ->
+            _olderHistory.value = (_olderHistory.value + page.items).distinctBy { it.id }
+            historyNextCursor = page.lastCursor
+            historyHasMoreOverride = page.hasMore
+            _paginationMeta.value = _paginationMeta.value.copy(
+                hasMoreHistory = page.hasMore,
+                isLoadingMoreHistory = false
+            )
+            _cloudSyncError.value = null
+        }.onFailure { err ->
+            _paginationMeta.value = _paginationMeta.value.copy(isLoadingMoreHistory = false)
+            _cloudSyncError.value = err.localizedMessage ?: "Error al cargar más historial."
+        }
+    }
+
     fun deleteHistoryItem(id: Long) = viewModelScope.launch {
         val docId = cloudMemoryFlow.value.history.firstOrNull { it.id == id }?.cloudId.orEmpty()
         if (docId.isNotBlank()) {
+            _olderHistory.value = _olderHistory.value.filterNot { it.id == docId }
             handleMutationResult(firestoreRepository.deleteHistoryItem(docId))
         }
     }
 
     fun clearHistory() = viewModelScope.launch {
+        _olderHistory.value = emptyList()
+        historyNextCursor = null
+        historyHasMoreOverride = null
         handleMutationResult(firestoreRepository.clearCollection("request_history"))
         localMemory.clearHistory()
     }
 
     fun clearAllMemory() = viewModelScope.launch {
+        _olderArtists.value = emptyList()
+        _olderGenres.value = emptyList()
+        _olderTracks.value = emptyList()
+        _olderPlaylists.value = emptyList()
+        _olderHistory.value = emptyList()
+        artistsNextCursor = null
+        genresNextCursor = null
+        tracksNextCursor = null
+        playlistsNextCursor = null
+        historyNextCursor = null
+        artistsHasMoreOverride = null
+        genresHasMoreOverride = null
+        tracksHasMoreOverride = null
+        playlistsHasMoreOverride = null
+        historyHasMoreOverride = null
         val res = firestoreRepository.clearAllCloudMemory()
         localMemory.clearAllMemory()
         handleMutationResult(res)
@@ -1111,10 +1442,26 @@ class FamousDjViewModel(
         syncProfileToCloud()
     }
 
-    private suspend fun syncProfileToCloud() {
-        val latestSettings = runCatching { userPreferences.settingsFlow.first() }
+    private suspend fun syncProfileToCloud(settingsOverride: UserSettingsState? = null) {
+        val latestSettings = settingsOverride ?: runCatching { userPreferences.settingsFlow.first() }
             .getOrDefault(settingsStateFlow.value)
-        handleMutationResult(firestoreRepository.syncUserProfile(latestSettings))
+        val remote = remoteProfileState
+        if (remote != null &&
+            remote.defaultPlayerPackage == latestSettings.defaultPlayerPackage.trim().take(150) &&
+            remote.djEnergyLevel == latestSettings.djEnergyLevel.trim().ifBlank { "Equilibrado" }.take(30) &&
+            remote.djActiveSessionMood == latestSettings.djActiveSessionMood.trim().ifBlank { "Sesión libre" }.take(80) &&
+            remote.memoryEnabled == latestSettings.memoryEnabled &&
+            remote.djExplainRecommendations == latestSettings.djExplainRecommendations &&
+            remote.djAvoidRepeats == latestSettings.djAvoidRepeats
+        ) {
+            return
+        }
+        handleMutationResult(
+            firestoreRepository.syncUserProfile(
+                settings = latestSettings,
+                knownProfileExists = hasRemoteProfile
+            )
+        )
     }
 
     private fun handleMutationResult(result: Result<Unit>) {

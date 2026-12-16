@@ -10,6 +10,8 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -18,6 +20,12 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+
+data class FirestorePage<T>(
+    val items: List<T> = emptyList(),
+    val hasMore: Boolean = false,
+    val lastCursor: DocumentSnapshot? = null
+)
 
 class FirestoreMusicRepository(
     private val db: FirebaseFirestore,
@@ -28,6 +36,14 @@ class FirestoreMusicRepository(
             context.applicationContext.getString(R.string.firestore_database_id)
         )
     )
+
+    companion object {
+        const val LIVE_HISTORY_LIMIT = 15
+        const val LIVE_LIBRARY_LIMIT = 20
+        const val PAGE_SIZE = 20
+        private const val DELETE_CHUNK_SIZE = 200
+        private const val MAX_BATCH_OPS = 450
+    }
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid
@@ -48,6 +64,23 @@ class FirestoreMusicRepository(
         throw (firestoreError ?: error)
     }
 
+    private fun <T> QuerySnapshot.toPaginatedResult(
+        pageSize: Int,
+        clazz: Class<T>
+    ): FirestorePage<T> {
+        val docs = documents
+        val hasMore = docs.size > pageSize
+        val pageDocs = if (hasMore) docs.take(pageSize) else docs
+        val mapped = pageDocs.mapNotNull { doc ->
+            doc.toObject(clazz, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+        return FirestorePage(
+            items = mapped,
+            hasMore = hasMore,
+            lastCursor = pageDocs.lastOrNull()
+        )
+    }
+
     fun observeProfile(userId: String): Flow<CloudUserProfile?> = flow {
         val path = "users/$userId"
         emitAll(
@@ -64,99 +97,235 @@ class FirestoreMusicRepository(
         )
     }
 
-    fun observeFavoriteArtists(userId: String): Flow<List<CloudFavoriteArtist>> = flow {
+    fun observeFavoriteArtistsPage(
+        userId: String,
+        limit: Int = LIVE_LIBRARY_LIMIT
+    ): Flow<FirestorePage<CloudFavoriteArtist>> = flow {
         val path = "users/$userId/favorite_artists"
         emitAll(
             userDoc(userId).collection("favorite_artists")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit + 1L)
                 .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        CloudFavoriteArtist::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
+                .map { snap -> snap.toPaginatedResult(limit, CloudFavoriteArtist::class.java) }
                 .handleSnapshotErrors(path)
         )
     }
 
-    fun observeFavoriteGenres(userId: String): Flow<List<CloudFavoriteGenre>> = flow {
+    suspend fun loadMoreFavoriteArtists(
+        userId: String,
+        cursor: DocumentSnapshot,
+        pageSize: Int = PAGE_SIZE
+    ): Result<FirestorePage<CloudFavoriteArtist>> {
+        val path = "users/$userId/favorite_artists"
+        return try {
+            requireUserId()
+            val snap = userDoc(userId).collection("favorite_artists")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .startAfter(cursor)
+                .limit(pageSize + 1L)
+                .get()
+                .await()
+            Result.success(snap.toPaginatedResult(pageSize, CloudFavoriteArtist::class.java))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeFavoriteGenresPage(
+        userId: String,
+        limit: Int = LIVE_LIBRARY_LIMIT
+    ): Flow<FirestorePage<CloudFavoriteGenre>> = flow {
         val path = "users/$userId/favorite_genres"
         emitAll(
             userDoc(userId).collection("favorite_genres")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit + 1L)
                 .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        CloudFavoriteGenre::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
+                .map { snap -> snap.toPaginatedResult(limit, CloudFavoriteGenre::class.java) }
                 .handleSnapshotErrors(path)
         )
     }
 
-    fun observeFavoriteTracks(userId: String): Flow<List<CloudFavoriteTrack>> = flow {
+    suspend fun loadMoreFavoriteGenres(
+        userId: String,
+        cursor: DocumentSnapshot,
+        pageSize: Int = PAGE_SIZE
+    ): Result<FirestorePage<CloudFavoriteGenre>> {
+        val path = "users/$userId/favorite_genres"
+        return try {
+            requireUserId()
+            val snap = userDoc(userId).collection("favorite_genres")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .startAfter(cursor)
+                .limit(pageSize + 1L)
+                .get()
+                .await()
+            Result.success(snap.toPaginatedResult(pageSize, CloudFavoriteGenre::class.java))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeFavoriteTracksPage(
+        userId: String,
+        limit: Int = LIVE_LIBRARY_LIMIT
+    ): Flow<FirestorePage<CloudFavoriteTrack>> = flow {
         val path = "users/$userId/favorite_tracks"
         emitAll(
             userDoc(userId).collection("favorite_tracks")
                 .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(limit + 1L)
                 .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        CloudFavoriteTrack::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
+                .map { snap -> snap.toPaginatedResult(limit, CloudFavoriteTrack::class.java) }
                 .handleSnapshotErrors(path)
         )
     }
 
-    fun observePreferredPlaylists(userId: String): Flow<List<CloudPreferredPlaylist>> = flow {
+    suspend fun loadMoreFavoriteTracks(
+        userId: String,
+        cursor: DocumentSnapshot,
+        pageSize: Int = PAGE_SIZE
+    ): Result<FirestorePage<CloudFavoriteTrack>> {
+        val path = "users/$userId/favorite_tracks"
+        return try {
+            requireUserId()
+            val snap = userDoc(userId).collection("favorite_tracks")
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .startAfter(cursor)
+                .limit(pageSize + 1L)
+                .get()
+                .await()
+            Result.success(snap.toPaginatedResult(pageSize, CloudFavoriteTrack::class.java))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePreferredPlaylistsPage(
+        userId: String,
+        platformFilter: String? = null,
+        limit: Int = LIVE_LIBRARY_LIMIT
+    ): Flow<FirestorePage<CloudPreferredPlaylist>> = flow {
         val path = "users/$userId/preferred_playlists"
-        emitAll(
-            userDoc(userId).collection("preferred_playlists")
+        val base = userDoc(userId).collection("preferred_playlists")
+        val query = if (!platformFilter.isNullOrBlank()) {
+            base.whereEqualTo("preferredPlatform", platformFilter)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
+        } else {
+            base.orderBy("createdAt", Query.Direction.DESCENDING)
+        }
+        emitAll(
+            query.limit(limit + 1L)
                 .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        CloudPreferredPlaylist::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
+                .map { snap -> snap.toPaginatedResult(limit, CloudPreferredPlaylist::class.java) }
                 .handleSnapshotErrors(path)
         )
     }
 
-    fun observeRequestHistory(userId: String): Flow<List<CloudRequestHistoryItem>> = flow {
+    suspend fun loadMorePreferredPlaylists(
+        userId: String,
+        cursor: DocumentSnapshot,
+        platformFilter: String? = null,
+        pageSize: Int = PAGE_SIZE
+    ): Result<FirestorePage<CloudPreferredPlaylist>> {
+        val path = "users/$userId/preferred_playlists"
+        return try {
+            requireUserId()
+            val base = userDoc(userId).collection("preferred_playlists")
+            val query = if (!platformFilter.isNullOrBlank()) {
+                base.whereEqualTo("preferredPlatform", platformFilter)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+            } else {
+                base.orderBy("createdAt", Query.Direction.DESCENDING)
+            }
+            val snap = query.startAfter(cursor)
+                .limit(pageSize + 1L)
+                .get()
+                .await()
+            Result.success(snap.toPaginatedResult(pageSize, CloudPreferredPlaylist::class.java))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeRequestHistoryPage(
+        userId: String,
+        targetAppNameFilter: String? = null,
+        limit: Int = LIVE_HISTORY_LIMIT
+    ): Flow<FirestorePage<CloudRequestHistoryItem>> = flow {
         val path = "users/$userId/request_history"
-        emitAll(
-            userDoc(userId).collection("request_history")
+        val base = userDoc(userId).collection("request_history")
+        val query = if (!targetAppNameFilter.isNullOrBlank()) {
+            base.whereEqualTo("targetAppName", targetAppNameFilter)
                 .orderBy("createdAt", Query.Direction.DESCENDING)
-                .limit(100)
+        } else {
+            base.orderBy("createdAt", Query.Direction.DESCENDING)
+        }
+        emitAll(
+            query.limit(limit + 1L)
                 .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        CloudRequestHistoryItem::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
+                .map { snap -> snap.toPaginatedResult(limit, CloudRequestHistoryItem::class.java) }
                 .handleSnapshotErrors(path)
         )
     }
 
-    suspend fun syncUserProfile(settings: UserSettingsState): Result<Unit> {
+    suspend fun loadMoreRequestHistory(
+        userId: String,
+        cursor: DocumentSnapshot,
+        targetAppNameFilter: String? = null,
+        pageSize: Int = PAGE_SIZE
+    ): Result<FirestorePage<CloudRequestHistoryItem>> {
+        val path = "users/$userId/request_history"
+        return try {
+            requireUserId()
+            val base = userDoc(userId).collection("request_history")
+            val query = if (!targetAppNameFilter.isNullOrBlank()) {
+                base.whereEqualTo("targetAppName", targetAppNameFilter)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+            } else {
+                base.orderBy("createdAt", Query.Direction.DESCENDING)
+            }
+            val snap = query.startAfter(cursor)
+                .limit(pageSize + 1L)
+                .get()
+                .await()
+            Result.success(snap.toPaginatedResult(pageSize, CloudRequestHistoryItem::class.java))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncUserProfile(
+        settings: UserSettingsState,
+        knownProfileExists: Boolean? = null
+    ): Result<Unit> {
         var docPath = "users/unauthenticated"
         return try {
             val uid = requireUserId()
             val ref = userDoc(uid)
             docPath = ref.path
-            val existing = ref.get().await()
+            val exists = knownProfileExists ?: ref.get().await().exists()
             val pkg = settings.defaultPlayerPackage.trim().take(150)
             val energy = settings.djEnergyLevel.trim().ifBlank { "Equilibrado" }.take(30)
             val mood = settings.djActiveSessionMood.trim().ifBlank { "Sesión libre" }.take(80)
 
-            if (existing.exists()) {
+            if (exists) {
                 ref.update(
                     mapOf(
                         "defaultPlayerPackage" to pkg,
@@ -183,6 +352,88 @@ class FirestoreMusicRepository(
                     )
                 ).await()
             }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically batches all writes produced by a single DJ interaction:
+     * request_history entry + optional new favorite_artists + optional new favorite_genres.
+     */
+    suspend fun recordDjTurnBatch(
+        userPrompt: String,
+        djReply: String,
+        resolvedQuery: String,
+        targetAppName: String,
+        actionStatusLabel: String,
+        genreTag: String,
+        newFavoriteArtistName: String? = null,
+        newFavoriteGenreName: String? = null,
+        decadeOrEra: String = ""
+    ): Result<Unit> {
+        var docPath = "users/unauthenticated/request_history"
+        return try {
+            val uid = requireUserId()
+            val cleanPrompt = userPrompt.trim().take(500)
+            require(cleanPrompt.isNotEmpty()) { "La solicitud no puede estar vacía." }
+
+            val userRef = userDoc(uid)
+            docPath = userRef.path
+            val batch: WriteBatch = db.batch()
+            val now = FieldValue.serverTimestamp()
+
+            val historyRef = userRef.collection("request_history").document()
+            batch.set(
+                historyRef,
+                mapOf(
+                    "userId" to uid,
+                    "userPrompt" to cleanPrompt,
+                    "djReply" to djReply.trim().take(800),
+                    "resolvedQuery" to resolvedQuery.trim().take(240),
+                    "targetAppName" to targetAppName.trim().take(100),
+                    "actionStatusLabel" to actionStatusLabel.trim().take(60),
+                    "genreTag" to genreTag.trim().take(80),
+                    "createdAt" to now,
+                    "updatedAt" to now
+                )
+            )
+
+            val cleanArtist = newFavoriteArtistName?.trim()?.take(120).orEmpty()
+            if (cleanArtist.isNotEmpty()) {
+                val artistRef = userRef.collection("favorite_artists").document()
+                batch.set(
+                    artistRef,
+                    mapOf(
+                        "userId" to uid,
+                        "name" to cleanArtist,
+                        "genreHint" to genreTag.trim().take(80),
+                        "createdAt" to now,
+                        "updatedAt" to now
+                    )
+                )
+            }
+
+            val cleanGenre = newFavoriteGenreName?.trim()?.take(120).orEmpty()
+            if (cleanGenre.isNotEmpty()) {
+                val genreRef = userRef.collection("favorite_genres").document()
+                batch.set(
+                    genreRef,
+                    mapOf(
+                        "userId" to uid,
+                        "name" to cleanGenre,
+                        "eraHint" to decadeOrEra.trim().take(80),
+                        "createdAt" to now,
+                        "updatedAt" to now
+                    )
+                )
+            }
+
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -450,33 +701,14 @@ class FirestoreMusicRepository(
         actionStatusLabel: String,
         genreTag: String
     ): Result<Unit> {
-        var docPath = "users/unauthenticated/request_history"
-        return try {
-            val uid = requireUserId()
-            val cleanPrompt = userPrompt.trim().take(500)
-            require(cleanPrompt.isNotEmpty()) { "La solicitud no puede estar vacía." }
-            val ref = userDoc(uid).collection("request_history").document()
-            docPath = ref.path
-            ref.set(
-                mapOf(
-                    "userId" to uid,
-                    "userPrompt" to cleanPrompt,
-                    "djReply" to djReply.trim().take(800),
-                    "resolvedQuery" to resolvedQuery.trim().take(240),
-                    "targetAppName" to targetAppName.trim().take(100),
-                    "actionStatusLabel" to actionStatusLabel.trim().take(60),
-                    "genreTag" to genreTag.trim().take(80),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docPath)
-            Result.failure(e)
-        }
+        return recordDjTurnBatch(
+            userPrompt = userPrompt,
+            djReply = djReply,
+            resolvedQuery = resolvedQuery,
+            targetAppName = targetAppName,
+            actionStatusLabel = actionStatusLabel,
+            genreTag = genreTag
+        )
     }
 
     suspend fun deleteHistoryItem(docId: String): Result<Unit> =
@@ -487,11 +719,16 @@ class FirestoreMusicRepository(
             ?: return Result.failure(IllegalStateException("Usuario no autenticado"))
         val path = "users/$uid/$subcollection"
         return try {
-            val docs = userDoc(uid).collection(subcollection).get().await()
-            if (!docs.isEmpty) {
+            while (true) {
+                val snap = userDoc(uid).collection(subcollection)
+                    .limit(DELETE_CHUNK_SIZE.toLong())
+                    .get()
+                    .await()
+                if (snap.isEmpty) break
                 val batch = db.batch()
-                docs.documents.forEach { batch.delete(it.reference) }
+                snap.documents.forEach { batch.delete(it.reference) }
                 batch.commit().await()
+                if (snap.size() < DELETE_CHUNK_SIZE) break
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -503,6 +740,8 @@ class FirestoreMusicRepository(
     }
 
     suspend fun clearAllCloudMemory(): Result<Unit> {
+        val uid = auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Usuario no autenticado"))
         val collections = listOf(
             "favorite_artists",
             "favorite_genres",
@@ -510,11 +749,38 @@ class FirestoreMusicRepository(
             "preferred_playlists",
             "request_history"
         )
-        for (col in collections) {
-            val res = clearCollection(col)
-            if (res.isFailure) return res
+        return try {
+            var batch = db.batch()
+            var opsInBatch = 0
+            for (col in collections) {
+                while (true) {
+                    val snap = userDoc(uid).collection(col)
+                        .limit(DELETE_CHUNK_SIZE.toLong())
+                        .get()
+                        .await()
+                    if (snap.isEmpty) break
+                    for (doc in snap.documents) {
+                        batch.delete(doc.reference)
+                        opsInBatch += 1
+                        if (opsInBatch >= MAX_BATCH_OPS) {
+                            batch.commit().await()
+                            batch = db.batch()
+                            opsInBatch = 0
+                        }
+                    }
+                    if (snap.size() < DELETE_CHUNK_SIZE) break
+                }
+            }
+            if (opsInBatch > 0) {
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/$uid")
+            Result.failure(e)
         }
-        return Result.success(Unit)
     }
 
     private suspend fun deleteSubDoc(subcollection: String, docId: String): Result<Unit> {

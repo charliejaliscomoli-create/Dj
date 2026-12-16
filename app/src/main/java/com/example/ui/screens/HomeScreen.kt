@@ -700,7 +700,7 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = "${uiState.memory.history.size} registros",
+                            text = "${uiState.memory.history.size}${if (uiState.cloudPagination.hasMoreHistory) "+" else ""} registros",
                             style = MaterialTheme.typography.labelMedium,
                             color = NeonCyanGlow
                         )

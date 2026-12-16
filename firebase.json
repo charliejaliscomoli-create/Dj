@@ -2,7 +2,8 @@
   "firestore": [
     {
       "database": "ai-studio-android-famousdj-cd051f7d-1b44-4443-b08d-7ea67602ac38",
-      "rules": "firestore.rules"
+      "rules": "firestore.rules",
+      "indexes": "firestore.indexes.json"
     }
   ],
   "emulators": {

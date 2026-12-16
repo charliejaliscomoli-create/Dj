@@ -499,7 +499,8 @@ fun FamousDjApp(
                                 onSearchPlaylist = { q -> viewModel.executeDirectSearch(q) },
                                 onAddPlaylist = viewModel::addPreferredPlaylist,
                                 onUpdatePlaylist = viewModel::updatePreferredPlaylist,
-                                onDeletePlaylist = viewModel::deletePreferredPlaylist
+                                onDeletePlaylist = viewModel::deletePreferredPlaylist,
+                                onLoadMorePlaylists = viewModel::loadMorePlaylists
                             )
                         }
 
@@ -516,7 +517,10 @@ fun FamousDjApp(
                                 onDeleteGenre = viewModel::deleteFavoriteGenre,
                                 onAddTrack = viewModel::addFavoriteTrack,
                                 onUpdateTrack = viewModel::updateFavoriteTrack,
-                                onDeleteTrack = viewModel::deleteFavoriteTrack
+                                onDeleteTrack = viewModel::deleteFavoriteTrack,
+                                onLoadMoreArtists = viewModel::loadMoreArtists,
+                                onLoadMoreGenres = viewModel::loadMoreGenres,
+                                onLoadMoreTracks = viewModel::loadMoreTracks
                             )
                         }
 
@@ -526,7 +530,9 @@ fun FamousDjApp(
                                 onBack = { navController.popBackStack() },
                                 onReplayQuery = { q -> viewModel.executeDirectSearch(q) },
                                 onDeleteItem = viewModel::deleteHistoryItem,
-                                onClearAll = viewModel::clearHistory
+                                onClearAll = viewModel::clearHistory,
+                                onLoadMoreHistory = viewModel::loadMoreHistory,
+                                onSelectAppFilter = viewModel::setHistoryAppFilter
                             )
                         }
 

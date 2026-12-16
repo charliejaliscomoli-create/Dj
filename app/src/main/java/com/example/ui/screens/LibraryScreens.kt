@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,11 +37,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
@@ -115,21 +119,21 @@ fun LibraryHubScreen(
         ),
         HubDestinationItem(
             title = "Playlists y Sesiones DJ",
-            subtitle = "${uiState.sessionPresets.size} sesiones inteligentes • ${uiState.memory.playlists.size} guardadas",
+            subtitle = "${uiState.sessionPresets.size} sesiones inteligentes • ${uiState.memory.playlists.size}${if (uiState.cloudPagination.hasMorePlaylists) "+" else ""} guardadas",
             icon = Icons.AutoMirrored.Rounded.QueueMusic,
             testTag = "hub_playlists",
             onClick = onOpenPlaylists
         ),
         HubDestinationItem(
             title = "Favoritos",
-            subtitle = "${uiState.memory.artists.size} artistas • ${uiState.memory.genres.size} géneros • ${uiState.memory.tracks.size} canciones",
+            subtitle = "${uiState.memory.artists.size}${if (uiState.cloudPagination.hasMoreArtists) "+" else ""} artistas • ${uiState.memory.genres.size}${if (uiState.cloudPagination.hasMoreGenres) "+" else ""} géneros • ${uiState.memory.tracks.size}${if (uiState.cloudPagination.hasMoreTracks) "+" else ""} canciones",
             icon = Icons.Rounded.Favorite,
             testTag = "hub_favorites",
             onClick = onOpenFavorites
         ),
         HubDestinationItem(
             title = "Historial de solicitudes",
-            subtitle = "${uiState.memory.history.size} solicitudes registradas en tu cuenta",
+            subtitle = "${uiState.memory.history.size}${if (uiState.cloudPagination.hasMoreHistory) "+" else ""} solicitudes registradas en tu cuenta",
             icon = Icons.Rounded.History,
             testTag = "hub_history",
             onClick = onOpenHistory
@@ -275,6 +279,7 @@ fun PlaylistsScreen(
     onAddPlaylist: (String, String) -> Unit,
     onUpdatePlaylist: (PreferredPlaylistEntity) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
+    onLoadMorePlaylists: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
@@ -362,6 +367,16 @@ fun PlaylistsScreen(
                                 Icon(Icons.Rounded.Delete, contentDescription = "Eliminar", tint = StatusCoral)
                             }
                         }
+                    }
+                }
+                if (uiState.cloudPagination.hasMorePlaylists) {
+                    item {
+                        LoadMoreCloudButton(
+                            label = "Cargar más playlists",
+                            isLoading = uiState.cloudPagination.isLoadingMorePlaylists,
+                            onClick = onLoadMorePlaylists,
+                            testTag = "btn_load_more_playlists"
+                        )
                     }
                 }
             }
@@ -475,6 +490,9 @@ fun FavoritesScreen(
     onAddTrack: (String, String, String) -> Unit,
     onUpdateTrack: (FavoriteTrackEntity) -> Unit,
     onDeleteTrack: (Long) -> Unit,
+    onLoadMoreArtists: () -> Unit = {},
+    onLoadMoreGenres: () -> Unit = {},
+    onLoadMoreTracks: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -532,6 +550,16 @@ fun FavoritesScreen(
                                     onDelete = { onDeleteArtist(artist.id) }
                                 )
                             }
+                            if (uiState.cloudPagination.hasMoreArtists) {
+                                item {
+                                    LoadMoreCloudButton(
+                                        label = "Cargar más artistas",
+                                        isLoading = uiState.cloudPagination.isLoadingMoreArtists,
+                                        onClick = onLoadMoreArtists,
+                                        testTag = "btn_load_more_artists"
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -548,6 +576,16 @@ fun FavoritesScreen(
                                     onDelete = { onDeleteGenre(genre.id) }
                                 )
                             }
+                            if (uiState.cloudPagination.hasMoreGenres) {
+                                item {
+                                    LoadMoreCloudButton(
+                                        label = "Cargar más géneros",
+                                        isLoading = uiState.cloudPagination.isLoadingMoreGenres,
+                                        onClick = onLoadMoreGenres,
+                                        testTag = "btn_load_more_genres"
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -563,6 +601,16 @@ fun FavoritesScreen(
                                     onEdit = { editTrack = track },
                                     onDelete = { onDeleteTrack(track.id) }
                                 )
+                            }
+                            if (uiState.cloudPagination.hasMoreTracks) {
+                                item {
+                                    LoadMoreCloudButton(
+                                        label = "Cargar más canciones",
+                                        isLoading = uiState.cloudPagination.isLoadingMoreTracks,
+                                        onClick = onLoadMoreTracks,
+                                        testTag = "btn_load_more_tracks"
+                                    )
+                                }
                             }
                         }
                     }
@@ -751,15 +799,52 @@ private fun MemoryRowCard(
 }
 
 @Composable
+private fun LoadMoreCloudButton(
+    label: String,
+    isLoading: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    OutlinedButton(
+        onClick = onClick,
+        enabled = !isLoading,
+        border = BorderStroke(1.dp, NeonCyanGlow.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .testTag(testTag)
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = NeonCyanGlow,
+                strokeWidth = 2.dp
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Cargando...", color = NeonCyanGlow)
+        } else {
+            Text(label, color = NeonCyanGlow)
+        }
+    }
+}
+
+@Composable
 fun HistoryScreen(
     uiState: FamousDjUiState,
     onBack: () -> Unit,
     onReplayQuery: (String) -> Unit,
     onDeleteItem: (Long) -> Unit,
     onClearAll: () -> Unit,
+    onLoadMoreHistory: () -> Unit = {},
+    onSelectAppFilter: (String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val formatter = remember { SimpleDateFormat("dd MMM HH:mm", Locale.forLanguageTag("es-MX")) }
+    val appFilters = remember(uiState.installedApps) {
+        (listOf("YouTube Music", "Spotify", "BeatChord") +
+            uiState.installedApps.filter { it.isInstalled }.map { it.displayName }).distinct()
+    }
+    val selectedFilter = uiState.cloudPagination.historyAppFilter
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -788,9 +873,38 @@ fun HistoryScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedFilter == null,
+                            onClick = { onSelectAppFilter(null) },
+                            label = { Text("Todas") },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                    items(appFilters) { appName ->
+                        FilterChip(
+                            selected = selectedFilter == appName,
+                            onClick = {
+                                onSelectAppFilter(if (selectedFilter == appName) null else appName)
+                            },
+                            label = { Text(appName) },
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                }
+            }
+
             if (uiState.memory.history.isEmpty()) {
                 item {
-                    EmptyMemoryTip("El historial está vacío. Activa la memoria en Preferencias para conservar tus solicitudes en la nube.")
+                    EmptyMemoryTip(
+                        if (selectedFilter != null) {
+                            "No hay solicitudes registradas en $selectedFilter."
+                        } else {
+                            "El historial está vacío. Activa la memoria en Preferencias para conservar tus solicitudes en la nube."
+                        }
+                    )
                 }
             } else {
                 items(uiState.memory.history, key = { it.cloudId.ifBlank { it.id.toString() } }) { item ->
@@ -852,6 +966,16 @@ fun HistoryScreen(
                                 }
                             }
                         }
+                    }
+                }
+                if (uiState.cloudPagination.hasMoreHistory) {
+                    item {
+                        LoadMoreCloudButton(
+                            label = "Cargar más historial",
+                            isLoading = uiState.cloudPagination.isLoadingMoreHistory,
+                            onClick = onLoadMoreHistory,
+                            testTag = "btn_load_more_history"
+                        )
                     }
                 }
             }
