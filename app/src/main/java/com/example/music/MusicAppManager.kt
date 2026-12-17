@@ -161,7 +161,8 @@ class MusicAppManager(private val context: Context) {
         query: String,
         targetApp: InstalledMusicApp,
         artistHint: String = "",
-        titleHint: String = ""
+        titleHint: String = "",
+        playlistHint: String = ""
     ): ActionReport {
         val cleanQuery = query.trim()
         if (cleanQuery.isEmpty()) {
@@ -176,7 +177,10 @@ class MusicAppManager(private val context: Context) {
         if (targetApp.isInstalled) {
             when (targetApp.platform) {
                 MusicPlatform.YOUTUBE_MUSIC -> {
-                    if (tryStartMediaPlayFromSearch(targetApp.packageName, cleanQuery, artistHint, titleHint)) {
+                    val hasSpecificMedia = artistHint.isNotBlank() || titleHint.isNotBlank()
+                    if (hasSpecificMedia &&
+                        tryStartMediaPlayFromSearch(targetApp.packageName, cleanQuery, artistHint, titleHint, playlistHint)
+                    ) {
                         return ActionReport(
                             status = ActionStatus.OPENED_AS_SEARCH,
                             message = "Búsqueda \"$cleanQuery\" enviada a YouTube Music.",
@@ -193,6 +197,16 @@ class MusicAppManager(private val context: Context) {
                             queryUsed = cleanQuery
                         )
                     }
+                    if (!hasSpecificMedia &&
+                        tryStartMediaPlayFromSearch(targetApp.packageName, cleanQuery, artistHint, titleHint, playlistHint)
+                    ) {
+                        return ActionReport(
+                            status = ActionStatus.OPENED_AS_SEARCH,
+                            message = "Búsqueda \"$cleanQuery\" enviada a YouTube Music.",
+                            targetAppName = targetApp.displayName,
+                            queryUsed = cleanQuery
+                        )
+                    }
                 }
 
                 MusicPlatform.SPOTIFY -> {
@@ -205,7 +219,7 @@ class MusicAppManager(private val context: Context) {
                             queryUsed = cleanQuery
                         )
                     }
-                    if (tryStartMediaPlayFromSearch(targetApp.packageName, cleanQuery, artistHint, titleHint)) {
+                    if (tryStartMediaPlayFromSearch(targetApp.packageName, cleanQuery, artistHint, titleHint, playlistHint)) {
                         return ActionReport(
                             status = ActionStatus.OPENED_AS_SEARCH,
                             message = "Búsqueda \"$cleanQuery\" enviada a Spotify.",
@@ -213,10 +227,19 @@ class MusicAppManager(private val context: Context) {
                             queryUsed = cleanQuery
                         )
                     }
+                    val spotifyWebUri = Uri.parse("https://open.spotify.com/search/${Uri.encode(cleanQuery)}")
+                    if (tryStartViewIntent(spotifyWebUri, targetApp.packageName)) {
+                        return ActionReport(
+                            status = ActionStatus.OPENED_AS_SEARCH,
+                            message = "Abriendo búsqueda \"$cleanQuery\" en Spotify.",
+                            targetAppName = targetApp.displayName,
+                            queryUsed = cleanQuery
+                        )
+                    }
                 }
 
                 MusicPlatform.BEATCHORD, MusicPlatform.OTHER -> {
-                    if (tryStartMediaPlayFromSearch(targetApp.packageName, cleanQuery, artistHint, titleHint)) {
+                    if (tryStartMediaPlayFromSearch(targetApp.packageName, cleanQuery, artistHint, titleHint, playlistHint)) {
                         return ActionReport(
                             status = ActionStatus.OPENED_AS_SEARCH,
                             message = "Búsqueda \"$cleanQuery\" enviada a ${targetApp.displayName}.",
@@ -251,8 +274,21 @@ class MusicAppManager(private val context: Context) {
             }
         }
 
-        // Strategy 3: Try system-wide MEDIA_PLAY_FROM_SEARCH chooser if any player supports it
-        if (tryStartMediaPlayFromSearch(null, cleanQuery, artistHint, titleHint)) {
+        // Strategy 3: If Spotify is selected but not installed, open web search fallback
+        if (targetApp.platform == MusicPlatform.SPOTIFY) {
+            val spWebUri = Uri.parse("https://open.spotify.com/search/${Uri.encode(cleanQuery)}")
+            if (tryStartViewIntent(spWebUri, null)) {
+                return ActionReport(
+                    status = ActionStatus.OPENED_AS_SEARCH,
+                    message = "Spotify app no detectada; abriendo búsqueda web oficial.",
+                    targetAppName = "Spotify Web",
+                    queryUsed = cleanQuery
+                )
+            }
+        }
+
+        // Strategy 4: Try system-wide MEDIA_PLAY_FROM_SEARCH chooser if any player supports it
+        if (tryStartMediaPlayFromSearch(null, cleanQuery, artistHint, titleHint, playlistHint)) {
             return ActionReport(
                 status = ActionStatus.OPENED_AS_SEARCH,
                 message = "Búsqueda \"$cleanQuery\" enviada a un reproductor compatible del sistema.",
@@ -269,13 +305,65 @@ class MusicAppManager(private val context: Context) {
         )
     }
 
-    private fun tryStartMediaPlayFromSearch(
+    fun buildBestSearchIntent(
+        query: String,
+        targetApp: InstalledMusicApp,
+        artistHint: String = "",
+        titleHint: String = "",
+        playlistHint: String = ""
+    ): Intent? {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return null
+        val pm = context.packageManager
+
+        if (targetApp.isInstalled) {
+            when (targetApp.platform) {
+                MusicPlatform.YOUTUBE_MUSIC -> {
+                    val ytIntent = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://music.youtube.com/search?q=${Uri.encode(cleanQuery)}")
+                    ).setPackage(targetApp.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (ytIntent.resolveActivity(pm) != null) return ytIntent
+                }
+                MusicPlatform.SPOTIFY -> {
+                    val spIntent = Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("spotify:search:${Uri.encode(cleanQuery)}")
+                    ).setPackage(targetApp.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (spIntent.resolveActivity(pm) != null) return spIntent
+                }
+                else -> Unit
+            }
+            val mediaIntent = createMediaPlaySearchIntent(
+                packageName = targetApp.packageName,
+                query = cleanQuery,
+                artistHint = artistHint,
+                titleHint = titleHint,
+                playlistHint = playlistHint
+            )
+            if (mediaIntent.resolveActivity(pm) != null) return mediaIntent
+            pm.getLaunchIntentForPackage(targetApp.packageName)?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                return it
+            }
+        }
+
+        val webFallback = when (targetApp.platform) {
+            MusicPlatform.SPOTIFY -> Uri.parse("https://open.spotify.com/search/${Uri.encode(cleanQuery)}")
+            else -> Uri.parse("https://music.youtube.com/search?q=${Uri.encode(cleanQuery)}")
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, webFallback).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (webIntent.resolveActivity(pm) != null) webIntent else null
+    }
+
+    private fun createMediaPlaySearchIntent(
         packageName: String?,
         query: String,
         artistHint: String,
-        titleHint: String
-    ): Boolean {
-        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+        titleHint: String,
+        playlistHint: String = ""
+    ): Intent {
+        return Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             putExtra(SearchManager.QUERY, query)
             if (artistHint.isNotBlank()) {
                 putExtra(MediaStore.EXTRA_MEDIA_ARTIST, artistHint)
@@ -283,19 +371,35 @@ class MusicAppManager(private val context: Context) {
             if (titleHint.isNotBlank()) {
                 putExtra(MediaStore.EXTRA_MEDIA_TITLE, titleHint)
             }
-            if (artistHint.isNotBlank() && titleHint.isBlank()) {
-                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE)
-            } else if (titleHint.isNotBlank()) {
-                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
-            } else {
-                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            if (playlistHint.isNotBlank()) {
+                putExtra(MediaStore.EXTRA_MEDIA_PLAYLIST, playlistHint)
+            }
+            when {
+                titleHint.isNotBlank() ->
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
+                artistHint.isNotBlank() ->
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE)
+                playlistHint.isNotBlank() ->
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE)
+                else ->
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
             }
             if (!packageName.isNullOrBlank()) {
                 setPackage(packageName)
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val resolved = intent.resolveActivity(context.packageManager) ?: return false
+    }
+
+    private fun tryStartMediaPlayFromSearch(
+        packageName: String?,
+        query: String,
+        artistHint: String,
+        titleHint: String,
+        playlistHint: String = ""
+    ): Boolean {
+        val intent = createMediaPlaySearchIntent(packageName, query, artistHint, titleHint, playlistHint)
+        intent.resolveActivity(context.packageManager) ?: return false
         return runCatching {
             context.startActivity(intent)
             true

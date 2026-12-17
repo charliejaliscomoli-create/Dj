@@ -17,6 +17,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
@@ -117,6 +119,7 @@ sealed interface DjAssistantOutcome {
 
 class GeminiAssistant {
 
+    private val historyMutex = Mutex()
     private val conversationHistory = mutableListOf<Content>()
 
     private val systemPrompt = content("system") {
@@ -264,15 +267,22 @@ class GeminiAssistant {
         createEqModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
     }
 
+    private fun isNonRetryableAuthError(e: Exception): Boolean {
+        val message = e.message.orEmpty().lowercase()
+        return "app check" in message ||
+            "attestation" in message ||
+            NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
         }
         if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+            if (isNonRetryableAuthError(e)) {
                 return false
             }
+            val message = e.message.orEmpty().lowercase()
             return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
                 TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
         }
@@ -290,10 +300,10 @@ class GeminiAssistant {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            if (isNonRetryableAuthError(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            Log.w(TAG, "Primary model failed (${e.javaClass.simpleName}); falling back", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
@@ -319,8 +329,9 @@ class GeminiAssistant {
         }
 
         return try {
+            val historySnapshot = historyMutex.withLock { conversationHistory.toList() }
             val rawJson = runWithFallback { model ->
-                val chat = model.startChat(history = conversationHistory.toList())
+                val chat = model.startChat(history = historySnapshot)
                 val buffer = StringBuilder()
                 chat.sendMessageStream(contextualTurn).collect { chunk ->
                     val delta = chunk.text
@@ -337,12 +348,7 @@ class GeminiAssistant {
             }
 
             val parsed = parseStructuredJson(rawJson)
-
-            conversationHistory.add(content("user") { text(userMessage.trim()) })
-            conversationHistory.add(content("model") { text(parsed.assistantReply) })
-            while (conversationHistory.size > 16) {
-                conversationHistory.removeAt(0)
-            }
+            recordSyntheticTurn(userMessage.trim(), parsed.assistantReply)
 
             DjAssistantOutcome.Success(parsed)
         } catch (e: TimeoutCancellationException) {
@@ -399,7 +405,7 @@ class GeminiAssistant {
             if (raw.isBlank()) {
                 return Result.failure(IllegalStateException("Gemini devolvió un perfil de ecualización vacío."))
             }
-            val json = JSONObject(raw)
+            val json = JSONObject(extractJsonObject(raw))
             val bands = listOf(
                 json.optDouble("band60HzDb", 0.0).toFloat().coerceIn(-10f, 10f),
                 json.optDouble("band230HzDb", 0.0).toFloat().coerceIn(-10f, 10f),
@@ -429,12 +435,24 @@ class GeminiAssistant {
         }
     }
 
+    suspend fun recordSyntheticTurn(userText: String, modelReply: String) {
+        if (userText.isBlank() || modelReply.isBlank()) return
+        historyMutex.withLock {
+            conversationHistory.add(content("user") { text(userText) })
+            conversationHistory.add(content("model") { text(modelReply) })
+            while (conversationHistory.size > 16 && conversationHistory.size >= 2) {
+                conversationHistory.removeAt(0)
+                conversationHistory.removeAt(0)
+            }
+        }
+    }
+
     fun clearConversationContext() {
         conversationHistory.clear()
     }
 
     private fun parseStructuredJson(jsonString: String): DjParsedResponse {
-        val json = JSONObject(jsonString)
+        val json = JSONObject(extractJsonObject(jsonString))
         val candidatesArr = json.optJSONArray("candidates")
         val candidates = buildList {
             if (candidatesArr != null) {
@@ -473,5 +491,28 @@ class GeminiAssistant {
             detectedFavoriteGenre = json.optString("detectedFavoriteGenre", ""),
             eqPresetHint = json.optString("eqPresetHint", "")
         )
+    }
+
+    companion object {
+        fun extractJsonObject(raw: String): String {
+            var trimmed = raw.trim()
+            if (trimmed.startsWith("```")) {
+                trimmed = trimmed
+                    .removePrefix("```json")
+                    .removePrefix("```JSON")
+                    .removePrefix("```")
+                    .trim()
+                if (trimmed.endsWith("```")) {
+                    trimmed = trimmed.removeSuffix("```").trim()
+                }
+            }
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            return if (start >= 0 && end > start) {
+                trimmed.substring(start, end + 1)
+            } else {
+                trimmed
+            }
+        }
     }
 }

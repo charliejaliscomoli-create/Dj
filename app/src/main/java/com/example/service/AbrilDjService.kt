@@ -15,6 +15,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.speech.SpeechRecognizer
 import android.util.Log
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
@@ -38,7 +39,10 @@ import kotlinx.coroutines.launch
 
 private const val TAG = "AbrilDjService"
 private const val CHANNEL_ID = "abril_dj_controls"
+private const val SEARCH_CHANNEL_ID = "abril_bg_search_prompts"
 private const val NOTIFICATION_ID = 4102
+private const val BG_SEARCH_NOTIFICATION_ID = 4103
+private const val MAX_FATAL_STANDBY_ERRORS = 6
 
 class AbrilDjService : Service() {
 
@@ -51,6 +55,8 @@ class AbrilDjService : Service() {
     private var restartStandbyJob: Job? = null
     private var cachedSettings: UserSettingsState = UserSettingsState()
     private var activeForegroundType: Int = -1
+    private var consecutiveFatalStandbyErrors: Int = 0
+    private var standbyPausedDueToErrors: Boolean = false
 
     override fun onCreate() {
         super.onCreate()
@@ -85,6 +91,33 @@ class AbrilDjService : Service() {
                 }
             }
         }
+
+        // Coordinate foreground voice sessions cleanly with background wake standby
+        serviceScope.launch {
+            var wasForeground = false
+            coordinator.voiceEngine.isForegroundSession
+                .collect { isForeground ->
+                    if (isForeground) {
+                        wasForeground = true
+                        restartStandbyJob?.cancel()
+                    } else if (wasForeground) {
+                        wasForeground = false
+                        if (standbyLoopActive &&
+                            cachedSettings.backgroundWakeAbrilEnabled &&
+                            !standbyPausedDueToErrors
+                        ) {
+                            scheduleStandbyCycle(450L)
+                        }
+                    }
+                }
+        }
+
+        // Post an actionable 1-tap notification when a background voice search cannot open a third-party UI directly
+        serviceScope.launch {
+            coordinator.backgroundSearchPrompts.collect { pending ->
+                postBackgroundSearchNotification(pending)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -98,6 +131,8 @@ class AbrilDjService : Service() {
                         coordinator.userPreferences.settingsFlow.first()
                     }.getOrNull() ?: return@launch
                     cachedSettings = realSettings
+                    consecutiveFatalStandbyErrors = 0
+                    standbyPausedDueToErrors = false
                     if (!realSettings.notificationPanelEnabled && !realSettings.backgroundWakeAbrilEnabled) {
                         stopSelfSafely()
                     } else {
@@ -166,21 +201,28 @@ class AbrilDjService : Service() {
     }
 
     private fun handleDirectListenFromNotification() {
-        if (!hasRecordAudioPermission()) {
-            coordinator.voiceEngine.speak(
-                "Necesito permiso de micrófono para escucharte. Ábreme en Famous DJ para autorizarlo.",
-                enabled = true
-            )
+        if (!hasRecordAudioPermission() || !coordinator.voiceEngine.isSpeechRecognitionAvailable) {
+            launchActivityVoiceFallback()
             return
         }
-        promoteOrUpdateForeground(bgWakeRequested = true, forceForegroundCall = true)
+
+        val micFgPromoted = promoteOrUpdateForeground(bgWakeRequested = true, forceForegroundCall = true)
+        if (!micFgPromoted && !coordinator.isAppInForeground.value) {
+            // Android 14+ blocks promoting a background FGS to microphone type if it wasn't active from foreground;
+            // open MainActivity straight into voice listening so the user's command still works reliably.
+            launchActivityVoiceFallback()
+            return
+        }
+
+        consecutiveFatalStandbyErrors = 0
+        standbyPausedDueToErrors = false
         restartStandbyJob?.cancel()
         coordinator.voiceEngine.cancelListening()
         coordinator.voiceEngine.startListening(
             languageTag = cachedSettings.voiceLanguageTag,
             onError = {
                 if (cachedSettings.backgroundWakeAbrilEnabled) {
-                    scheduleStandbyCycle(650L)
+                    scheduleStandbyCycle(750L)
                 }
             }
         ) { transcript ->
@@ -197,7 +239,7 @@ class AbrilDjService : Service() {
                     allowContinuousLoop = false
                 ) {
                     if (cachedSettings.backgroundWakeAbrilEnabled) {
-                        scheduleStandbyCycle(550L)
+                        scheduleStandbyCycle(600L)
                     }
                 }
                 updateNotificationNow()
@@ -205,31 +247,47 @@ class AbrilDjService : Service() {
         }
     }
 
+    private fun launchActivityVoiceFallback() {
+        val openVoiceIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_START_VOICE, true)
+        }
+        runCatching { startActivity(openVoiceIntent) }
+    }
+
     private fun syncStandbyLoop(enabled: Boolean) {
-        val shouldRun = enabled && hasRecordAudioPermission()
+        val shouldRun = enabled && hasRecordAudioPermission() && !standbyPausedDueToErrors
         if (shouldRun && !standbyLoopActive) {
             standbyLoopActive = true
-            scheduleStandbyCycle(250L)
+            scheduleStandbyCycle(300L)
         } else if (!shouldRun && standbyLoopActive) {
             standbyLoopActive = false
             restartStandbyJob?.cancel()
-            coordinator.voiceEngine.cancelListening()
+            if (!coordinator.voiceEngine.isForegroundSession.value) {
+                coordinator.voiceEngine.cancelListening()
+            }
         }
     }
 
     private fun scheduleStandbyCycle(delayMs: Long) {
         restartStandbyJob?.cancel()
-        if (!standbyLoopActive || !hasRecordAudioPermission()) return
+        if (!standbyLoopActive || !hasRecordAudioPermission() || standbyPausedDueToErrors) return
+        if (coordinator.voiceEngine.isForegroundSession.value) return
 
         restartStandbyJob = serviceScope.launch {
             delay(delayMs)
-            if (!standbyLoopActive || !cachedSettings.backgroundWakeAbrilEnabled) {
+            if (!standbyLoopActive ||
+                !cachedSettings.backgroundWakeAbrilEnabled ||
+                standbyPausedDueToErrors ||
+                coordinator.voiceEngine.isForegroundSession.value
+            ) {
                 return@launch
             }
             updateWakeLock(true)
             coordinator.voiceEngine.startWakeStandby(
                 languageTag = cachedSettings.voiceLanguageTag,
                 onTranscript = { transcript ->
+                    consecutiveFatalStandbyErrors = 0
                     val wake = AbrilWakeParser.extractWakeCommand(transcript)
                     if (!wake.wakeDetected) {
                         scheduleStandbyCycle(350L)
@@ -238,21 +296,24 @@ class AbrilDjService : Service() {
                             text = "¡Dime, te escucho!",
                             enabled = cachedSettings.voiceTtsEnabled
                         ) {
-                            coordinator.voiceEngine.startListening(
-                                languageTag = cachedSettings.voiceLanguageTag,
-                                onError = {
-                                    scheduleStandbyCycle(700L)
-                                }
-                            ) { followUpCommand ->
-                                serviceScope.launch {
-                                    coordinator.processPrompt(
-                                        userText = followUpCommand,
-                                        fromVoice = true,
-                                        allowContinuousLoop = false
-                                    ) {
-                                        scheduleStandbyCycle(650L)
+                            serviceScope.launch {
+                                delay(220L)
+                                coordinator.voiceEngine.startListening(
+                                    languageTag = cachedSettings.voiceLanguageTag,
+                                    onError = {
+                                        scheduleStandbyCycle(750L)
                                     }
-                                    updateNotificationNow()
+                                ) { followUpCommand ->
+                                    serviceScope.launch {
+                                        coordinator.processPrompt(
+                                            userText = followUpCommand,
+                                            fromVoice = true,
+                                            allowContinuousLoop = false
+                                        ) {
+                                            scheduleStandbyCycle(650L)
+                                        }
+                                        updateNotificationNow()
+                                    }
                                 }
                             }
                         }
@@ -270,7 +331,29 @@ class AbrilDjService : Service() {
                     }
                 },
                 onCycleEndNoSpeech = {
+                    consecutiveFatalStandbyErrors = 0
                     scheduleStandbyCycle(700L)
+                },
+                onStandbyError = { errorCode ->
+                    if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        standbyPausedDueToErrors = true
+                        standbyLoopActive = false
+                        updateNotificationNow()
+                        return@startWakeStandby
+                    }
+                    consecutiveFatalStandbyErrors += 1
+                    if (consecutiveFatalStandbyErrors >= MAX_FATAL_STANDBY_ERRORS) {
+                        standbyPausedDueToErrors = true
+                        standbyLoopActive = false
+                        coordinator.lastActionReport.value = ActionReport(
+                            status = ActionStatus.NOT_SUPPORTED,
+                            message = "La escucha en segundo plano se pausó porque el servicio de voz del sistema devolvió errores repetidos. Usa el botón de micrófono o \"Abril\"."
+                        )
+                        updateNotificationNow()
+                    } else {
+                        val backoffMs = (1_500L * consecutiveFatalStandbyErrors).coerceAtMost(8_000L)
+                        scheduleStandbyCycle(backoffMs)
+                    }
                 }
             )
         }
@@ -304,28 +387,32 @@ class AbrilDjService : Service() {
     private fun promoteOrUpdateForeground(
         bgWakeRequested: Boolean,
         forceForegroundCall: Boolean = false
-    ) {
+    ): Boolean {
         val notification = buildControlNotification()
         var fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         } else {
             0
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && bgWakeRequested && hasRecordAudioPermission()) {
+        val wantsMicType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && bgWakeRequested && hasRecordAudioPermission()
+        if (wantsMicType) {
             fgType = fgType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
         }
 
         if (!forceForegroundCall && activeForegroundType == fgType) {
             updateNotificationNow(notification)
-            return
+            return !wantsMicType || (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) ||
+                (activeForegroundType and ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0
         }
 
-        try {
+        return try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
             activeForegroundType = fgType
+            true
         } catch (err: SecurityException) {
             Log.w(TAG, "Mic FGS denied; falling back to mediaPlayback foreground service", err)
             fallbackMediaPlaybackForeground(notification)
+            false
         } catch (err: Exception) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 err is ForegroundServiceStartNotAllowedException
@@ -338,6 +425,7 @@ class AbrilDjService : Service() {
             } else {
                 Log.e(TAG, "Failed startForeground", err)
             }
+            false
         }
     }
 
@@ -350,6 +438,27 @@ class AbrilDjService : Service() {
         runCatching {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, mediaType)
             activeForegroundType = mediaType
+        }
+    }
+
+    private fun postBackgroundSearchNotification(pending: PendingBackgroundSearch) {
+        val launchPendingIntent = PendingIntent.getActivity(
+            this,
+            BG_SEARCH_NOTIFICATION_ID,
+            pending.intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, SEARCH_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_abril_small)
+            .setContentTitle("Abrir búsqueda: ${pending.query}")
+            .setContentText("Toca para buscar en ${pending.targetApp.displayName}")
+            .setContentIntent(launchPendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+        runCatching {
+            notificationManager.notify(BG_SEARCH_NOTIFICATION_ID, notification)
         }
     }
 
@@ -366,6 +475,7 @@ class AbrilDjService : Service() {
 
         val title = when {
             pb.hasTrackInfo -> pb.title
+            standbyPausedDueToErrors -> "Abril en espera • Toca \"Abril\" para hablar"
             settings.backgroundWakeAbrilEnabled -> "Abril lista • Di \"Abril...\""
             else -> "Abril DJ • Panel rápido"
         }
@@ -375,7 +485,13 @@ class AbrilDjService : Service() {
                 append(pb.artist)
                 append(" • ")
             }
-            append(if (settings.backgroundWakeAbrilEnabled && hasRecordAudioPermission()) "Escucha activa" else settings.djActiveSessionMood)
+            append(
+                when {
+                    standbyPausedDueToErrors -> "Escucha pausada"
+                    settings.backgroundWakeAbrilEnabled && hasRecordAudioPermission() -> "Escucha activa"
+                    else -> settings.djActiveSessionMood
+                }
+            )
         }
 
         val eqLine = "EQ IA: ${eq.activeProfileName} (${if (eq.aiAutoMode) "Auto" else "Manual"})"
@@ -489,6 +605,16 @@ class AbrilDjService : Service() {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
             notificationManager.createNotificationChannel(channel)
+
+            val searchChannel = NotificationChannel(
+                SEARCH_CHANNEL_ID,
+                "Búsquedas rápidas en segundo plano",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Acceso de un toque para abrir búsquedas musicales cuando Abril se activa sobre otras apps."
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(searchChannel)
         }
     }
 

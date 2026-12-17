@@ -10,13 +10,16 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 class PlaybackController(private val context: Context) {
 
@@ -35,6 +38,15 @@ class PlaybackController(private val context: Context) {
 
     private var activeController: MediaController? = null
     private var sessionsListenerRegistered = false
+    private var preferredPlayerPackage: String = ""
+
+    fun setPreferredPlayerPackage(packageName: String) {
+        preferredPlayerPackage = packageName
+    }
+
+    fun hasAnyActiveAudioOrSession(): Boolean {
+        return activeController != null || audioManager.isMusicActive
+    }
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
@@ -109,6 +121,12 @@ class PlaybackController(private val context: Context) {
     private fun updateFromControllers(controllers: List<MediaController>) {
         val preferred = controllers.firstOrNull { controller ->
             controller.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: controllers.firstOrNull { controller ->
+            controller.playbackState?.state == PlaybackState.STATE_BUFFERING
+        } ?: controllers.firstOrNull { controller ->
+            preferredPlayerPackage.isNotBlank() && controller.packageName == preferredPlayerPackage
+        } ?: controllers.firstOrNull { controller ->
+            controller.playbackState?.state == PlaybackState.STATE_PAUSED
         } ?: controllers.firstOrNull()
 
         if (activeController?.sessionToken != preferred?.sessionToken) {
@@ -242,12 +260,53 @@ class PlaybackController(private val context: Context) {
         return sendMediaKeyFallback(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Canción anterior")
     }
 
-    fun volumeUp(): ActionReport {
-        audioManager.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            AudioManager.ADJUST_RAISE,
-            AudioManager.FLAG_SHOW_UI
-        )
+    fun tryPlayFromSearchOnActiveSession(
+        targetPackageName: String?,
+        query: String,
+        artistHint: String = "",
+        titleHint: String = "",
+        playlistHint: String = ""
+    ): ActionReport? {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty() || !hasNotificationListenerPermission()) return null
+        refreshActiveSession()
+        val controller = activeController ?: return null
+        if (!targetPackageName.isNullOrBlank() && controller.packageName != targetPackageName) {
+            return null
+        }
+
+        val extras = Bundle().apply {
+            if (artistHint.isNotBlank()) putString(MediaStore.EXTRA_MEDIA_ARTIST, artistHint)
+            if (titleHint.isNotBlank()) putString(MediaStore.EXTRA_MEDIA_TITLE, titleHint)
+            if (playlistHint.isNotBlank()) putString(MediaStore.EXTRA_MEDIA_PLAYLIST, playlistHint)
+            val focus = when {
+                titleHint.isNotBlank() -> MediaStore.Audio.Media.ENTRY_CONTENT_TYPE
+                artistHint.isNotBlank() -> MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE
+                playlistHint.isNotBlank() -> MediaStore.Audio.Playlists.ENTRY_CONTENT_TYPE
+                else -> MediaStore.Audio.Media.ENTRY_CONTENT_TYPE
+            }
+            putString(MediaStore.EXTRA_MEDIA_FOCUS, focus)
+        }
+        return runCatching {
+            controller.transportControls.playFromSearch(cleanQuery, extras)
+            val appLabel = resolveAppLabel(controller.packageName)
+            ActionReport(
+                status = ActionStatus.SENT_TO_APP,
+                message = "Búsqueda \"$cleanQuery\" enviada directo a la sesión activa de $appLabel.",
+                targetAppName = appLabel,
+                queryUsed = cleanQuery
+            )
+        }.getOrNull()
+    }
+
+    fun volumeUp(steps: Int = 2): ActionReport {
+        repeat(steps.coerceIn(1, 5)) {
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_RAISE,
+                AudioManager.FLAG_SHOW_UI
+            )
+        }
         val pct = readCurrentVolumePercent()
         _volumePercent.value = pct
         return ActionReport(
@@ -257,17 +316,33 @@ class PlaybackController(private val context: Context) {
         )
     }
 
-    fun volumeDown(): ActionReport {
-        audioManager.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            AudioManager.ADJUST_LOWER,
-            AudioManager.FLAG_SHOW_UI
-        )
+    fun volumeDown(steps: Int = 2): ActionReport {
+        repeat(steps.coerceIn(1, 5)) {
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                AudioManager.ADJUST_LOWER,
+                AudioManager.FLAG_SHOW_UI
+            )
+        }
         val pct = readCurrentVolumePercent()
         _volumePercent.value = pct
         return ActionReport(
             status = ActionStatus.EXECUTED,
             message = "Volumen multimedia bajado al $pct%.",
+            targetAppName = "Sistema Android"
+        )
+    }
+
+    fun setVolumePercent(percent: Int): ActionReport {
+        val clamped = percent.coerceIn(0, 100)
+        val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val targetIndex = ((clamped / 100f) * max).roundToInt().coerceIn(0, max)
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetIndex, AudioManager.FLAG_SHOW_UI)
+        val actualPct = readCurrentVolumePercent()
+        _volumePercent.value = actualPct
+        return ActionReport(
+            status = ActionStatus.EXECUTED,
+            message = if (actualPct == 0) "Volumen silenciado (0%)." else "Volumen ajustado al $actualPct%.",
             targetAppName = "Sistema Android"
         )
     }
@@ -281,7 +356,7 @@ class PlaybackController(private val context: Context) {
     private fun sendMediaKeyFallback(keyCode: Int, label: String): ActionReport {
         val now = SystemClock.uptimeMillis()
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
-        val up = KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0)
+        val up = KeyEvent(now, now + 10L, KeyEvent.ACTION_UP, keyCode, 0)
         audioManager.dispatchMediaKeyEvent(down)
         audioManager.dispatchMediaKeyEvent(up)
         val suffix = if (!hasNotificationListenerPermission()) {

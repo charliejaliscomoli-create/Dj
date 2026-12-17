@@ -581,6 +581,14 @@ class FamousDjViewModel(
         }
     }
 
+    fun setAppInForeground(inForeground: Boolean) {
+        coordinator.setAppInForeground(inForeground)
+    }
+
+    fun setSystemSpeechFallbackHandler(handler: ((String) -> Unit)?) {
+        voiceEngine.setOnSystemDialogFallbackListener(handler)
+    }
+
     fun startVoiceCommand(allowContinuousLoop: Boolean = true) {
         if (!checkMicPermission()) {
             _hasMicPermission.value = false
@@ -590,20 +598,31 @@ class FamousDjViewModel(
         coordinator.aiErrorMessage.value = null
         voiceEngine.clearError()
         voiceEngine.startListening(languageTag = settingsStateFlow.value.voiceLanguageTag) { transcript ->
-            val parsedWake = AbrilWakeParser.extractWakeCommand(transcript)
-            if (parsedWake.wakeDetected && parsedWake.wakeOnly) {
-                val reply = "¡Dime! ¿Qué música o ambiente te pongo?"
-                coordinator.appendMessage(DjChatMessage(isUser = false, text = reply))
-                speakIfEnabled(reply, continueLoop = allowContinuousLoop)
-            } else {
-                val effectivePrompt = if (parsedWake.wakeDetected && parsedWake.commandText.isNotBlank()) {
-                    parsedWake.commandText
-                } else {
-                    transcript
-                }
-                processUserPrompt(effectivePrompt, fromVoice = true, allowContinuousLoop = allowContinuousLoop)
-            }
+            processVoiceTranscript(transcript, allowContinuousLoop)
         }
+    }
+
+    fun processVoiceTranscript(transcript: String, allowContinuousLoop: Boolean = true) {
+        val cleanTranscript = transcript.trim()
+        if (cleanTranscript.isEmpty()) return
+        val parsedWake = AbrilWakeParser.extractWakeCommand(cleanTranscript)
+        if (parsedWake.wakeDetected && parsedWake.wakeOnly) {
+            val reply = "¡Dime! ¿Qué música o ambiente te pongo?"
+            coordinator.appendMessage(DjChatMessage(isUser = false, text = reply))
+            speakIfEnabled(reply, continueLoop = allowContinuousLoop)
+        } else {
+            val effectivePrompt = if (parsedWake.wakeDetected && parsedWake.commandText.isNotBlank()) {
+                parsedWake.commandText
+            } else {
+                cleanTranscript
+            }
+            processUserPrompt(effectivePrompt, fromVoice = true, allowContinuousLoop = allowContinuousLoop)
+        }
+    }
+
+    fun reportVoiceUnavailable() {
+        coordinator.aiErrorMessage.value =
+            "No hay un servicio de reconocimiento de voz activo en este dispositivo. Puedes escribir tus comandos en el chat."
     }
 
     fun cancelVoiceListening() {
@@ -800,7 +819,10 @@ class FamousDjViewModel(
                 memorySnapshot = cloudMemoryFlow.value
             ) { shouldContinue ->
                 if (shouldContinue && checkMicPermission()) {
-                    startVoiceCommand(allowContinuousLoop = true)
+                    viewModelScope.launch {
+                        delay(220L)
+                        startVoiceCommand(allowContinuousLoop = true)
+                    }
                 }
             }
         }
@@ -1021,8 +1043,11 @@ class FamousDjViewModel(
         voiceEngine.speak(text = text, enabled = settings.voiceTtsEnabled) {
             if (continueLoop && checkMicPermission()) {
                 viewModelScope.launch {
+                    delay(220L)
                     startVoiceCommand(allowContinuousLoop = true)
                 }
+            } else {
+                voiceEngine.finishForegroundTurn()
             }
         }
     }

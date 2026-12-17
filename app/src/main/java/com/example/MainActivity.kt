@@ -1,9 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -41,8 +44,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -132,23 +138,42 @@ private val TOP_TABS = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+    private val pendingVoiceLaunchNonce = mutableIntStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase operations
         configureAppCheck(this, intent)
+        if (intent?.getBooleanExtra(EXTRA_START_VOICE, false) == true) {
+            pendingVoiceLaunchNonce.intValue += 1
+            intent?.removeExtra(EXTRA_START_VOICE)
+        }
 
         enableEdgeToEdge()
         setContent {
             FamousDjTheme {
-                AppContent()
+                AppContent(voiceLaunchNonce = pendingVoiceLaunchNonce.intValue)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_START_VOICE, false)) {
+            pendingVoiceLaunchNonce.intValue += 1
+            intent.removeExtra(EXTRA_START_VOICE)
+        }
+    }
+
+    companion object {
+        const val EXTRA_START_VOICE = "com.example.extra.START_VOICE"
     }
 }
 
 @Composable
-fun AppContent() {
+fun AppContent(voiceLaunchNonce: Int = 0) {
     val auth = Firebase.auth
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
@@ -160,7 +185,8 @@ fun AppContent() {
             FamousDjApp(
                 currentUserId = user.uid,
                 userEmail = user.email.orEmpty(),
-                userDisplayName = user.displayName.orEmpty()
+                userDisplayName = user.displayName.orEmpty(),
+                voiceLaunchNonce = voiceLaunchNonce
             )
         }
     }
@@ -170,7 +196,8 @@ fun AppContent() {
 fun FamousDjApp(
     currentUserId: String,
     userEmail: String,
-    userDisplayName: String
+    userDisplayName: String,
+    voiceLaunchNonce: Int = 0
 ) {
     val viewModel: FamousDjViewModel = viewModel(
         key = currentUserId,
@@ -247,6 +274,40 @@ fun FamousDjApp(
         }
     }
 
+    val speechDialogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val transcript = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { it.isNotBlank() }
+                ?.trim()
+            if (!transcript.isNullOrEmpty()) {
+                viewModel.processVoiceTranscript(transcript)
+            }
+        }
+    }
+
+    DisposableEffect(viewModel) {
+        viewModel.setSystemSpeechFallbackHandler { languageTag ->
+            val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Habla con Abril...")
+            }
+            val resolved = speechIntent.resolveActivity(context.packageManager)
+            if (resolved != null) {
+                runCatching { speechDialogLauncher.launch(speechIntent) }
+                    .onFailure { viewModel.reportVoiceUnavailable() }
+            } else {
+                viewModel.reportVoiceUnavailable()
+            }
+        }
+        onDispose {
+            viewModel.setSystemSpeechFallbackHandler(null)
+        }
+    }
+
     val requestMicAndListen: () -> Unit = {
         val granted = ContextCompat.checkSelfPermission(
             context,
@@ -257,6 +318,12 @@ fun FamousDjApp(
         } else {
             pendingActionAfterMic = "LISTEN"
             showMicRationale = true
+        }
+    }
+
+    LaunchedEffect(voiceLaunchNonce) {
+        if (voiceLaunchNonce > 0) {
+            requestMicAndListen()
         }
     }
 
@@ -289,6 +356,14 @@ fun FamousDjApp(
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        viewModel.setAppInForeground(true)
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.setAppInForeground(false)
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {

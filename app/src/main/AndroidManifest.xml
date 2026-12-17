@@ -40,6 +40,10 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="spotify" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:host="open.spotify.com" />
+        </intent>
         <!-- Speech recognition service discovery on Android 11+ -->
         <intent>
             <action android:name="android.speech.RecognitionService" />
